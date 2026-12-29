@@ -18,12 +18,12 @@ const proposalSchema = z
     recipientAllowlisted: z.boolean(),
     token: z.string(),
     amount: z.string().describe("Amount in the token's smallest unit (i128 as decimal string)"),
-    department: z.string().nullable(),
+    department: z.string().nullable().describe('On-chain department number (u32 as decimal string)'),
     policyVersion: z.number().int(),
     policyOutdated: z
       .boolean()
       .describe(
-        'True when the treasury policy changed after this proposal; the contract will reject execution',
+        "True when the token's rules changed after this proposal was created, so approvals given before the change no longer count",
       ),
     requiredApprovals: z.number().int(),
     approvalsCount: z.number().int(),

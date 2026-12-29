@@ -12,29 +12,65 @@ interface OutboxPayload {
 const short = (s: unknown) =>
   typeof s === 'string' && s.length > 12 ? `${s.slice(0, 4)}…${s.slice(-4)}` : String(s);
 
+/** What a proposal does, in a few words. Accepts any JSON, so an unexpected shape never throws. */
+function describeAction(value: unknown): string {
+  const a = (value ?? {}) as Record<string, unknown>;
+  switch (a.type) {
+    case 'Payment':
+      return `pay ${String(a.amount)} of ${short(a.token)} to ${short(a.to)} (department ${String(a.department)})`;
+    case 'AddMember':
+      return `add member ${short(a.member)}`;
+    case 'UpdateMember':
+      return `change the roles of ${short(a.member)}`;
+    case 'RemoveMember':
+      return `remove member ${short(a.member)}`;
+    case 'SetRecipientAllowed':
+      return `${a.allowed ? 'allow' : 'stop allowing'} payments to ${short(a.recipient)}`;
+    case 'Upgrade':
+      return `upgrade the contract code to ${short(a.wasmHash)}`;
+    case 'Unknown':
+      return `unknown action ${String(a.name)}`;
+    default:
+      return 'token' in a ? `${String(a.type)} for ${short(a.token)}` : String(a.type);
+  }
+}
+
+const isoTime = (unixSeconds: unknown) => new Date(Number(unixSeconds) * 1000).toISOString();
+
 /** One-line human summary used for chat integrations. */
 export function summarize(p: OutboxPayload): string {
   const d = p.data ?? {};
   const t = short(p.treasuryId);
+  const proposal = `Proposal #${String(d.proposalId)} in treasury ${t}`;
   switch (p.type) {
     case 'proposal.created':
-      return `New payment proposal #${String(d.id)} in treasury ${t}: ${String(d.amount)} of ${short(d.token)} to ${short(d.recipient)} (needs ${String(d.required_approvals)} approvals)`;
+      return `New proposal #${String(d.proposalId)} in treasury ${t}: ${describeAction(d.action)}`;
     case 'proposal.approved':
-      return `Proposal #${String(d.id)} in treasury ${t} approved by ${short(d.approver)} (${String(d.approvals)} approvals)`;
+      return `${proposal} approved by ${short(d.approver)} (${String(d.approvals)} approvals)`;
     case 'proposal.approval_revoked':
-      return `Approval on proposal #${String(d.id)} in treasury ${t} revoked by ${short(d.approver)}`;
+      return `Approval on proposal #${String(d.proposalId)} in treasury ${t} revoked by ${short(d.approver)}`;
+    case 'proposal.ready':
+      return `${proposal} is approved and can execute from ${isoTime(d.readyAt)}`;
     case 'proposal.executed':
-      return `Proposal #${String(d.id)} in treasury ${t} executed by ${short(d.executor)}`;
+      return `${proposal} executed by ${short(d.executor)}`;
     case 'proposal.cancelled':
-      return `Proposal #${String(d.id)} in treasury ${t} cancelled by ${short(d.by)}`;
+      return `${proposal} cancelled by ${short(d.by)}`;
     case 'proposal.expiring':
       return `Proposal #${String(d.id)} in treasury ${t} expires at ${String(d.expires_at)} (${String(d.approvals)}/${String(d.required_approvals)} approvals): ${String(d.amount)} of ${short(d.token)} to ${short(d.recipient)}`;
+    case 'payment.executed':
+      return `Treasury ${t} paid ${String(d.amount)} of ${short(d.token)} to ${short(d.to)} (proposal #${String(d.proposalId)})`;
+    case 'treasury.deposited':
+      return `${short(d.from)} deposited ${String(d.amount)} of ${short(d.token)} into treasury ${t}`;
+    case 'treasury.paused':
+      return `Payments from treasury ${t} were paused by ${short(d.by)}`;
     case 'member.added':
-      return `${short(d.member)} was added to treasury ${t}`;
+    case 'member.updated':
     case 'member.removed':
-      return `${short(d.member)} was removed from treasury ${t}`;
+    case 'recipient.added':
+    case 'recipient.removed':
     case 'policy.updated':
-      return `Spending policy of treasury ${t} updated`;
+    case 'config.updated':
+      return `Treasury ${t} changed (proposal #${String(d.proposalId)}): ${describeAction(d.action)}`;
     case 'ping':
       return 'StellarSafe test notification';
     default:

@@ -22,8 +22,8 @@ npm run check     # what CI runs: typecheck, lint, format, tests
 3. **Schema changes go through migrations.** Add `src/db/migrations/000N_name.ts`, register it in
    `src/db/migrator.ts`, and update `src/db/schema.ts`. Never edit a migration that has shipped.
 4. **API changes update the spec.** Run `npm run openapi` and commit `openapi.json`.
-5. **Event schema changes** need a matching PR in `stellarsafe-contracts` and an update to
-   `docs/EVENTS.md`.
+5. **The contract is the source of truth for events.** To support a new contract version, follow
+   "Moving to a new contract version" in `docs/EVENTS.md`.
 6. Use [Conventional Commits](https://www.conventionalcommits.org/) (`feat:`, `fix:`, `docs:` …).
 
 ## Layout

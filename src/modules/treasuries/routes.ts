@@ -16,13 +16,13 @@ export const treasurySchema = z
       .enum(['pending', 'active'])
       .describe('`pending` until the contract initialization event is indexed'),
     wasmHash: z.string().nullable(),
-    admin: z.string().nullable(),
+    admin: z.string().nullable().describe('Always null: the contract has no admin'),
     policy: z
       .record(z.string(), z.unknown())
       .nullable()
-      .describe('Latest indexed policy. The chain is authoritative.'),
-    policyVersion: z.number().int().nullable(),
-    threshold: z.number().int().nullable(),
+      .describe('Latest indexed configuration and asset policies. The chain is authoritative.'),
+    policyVersion: z.number().int().nullable().describe('`Config.version` of the contract'),
+    threshold: z.number().int().nullable().describe('Approvals needed for governance proposals'),
     memberCount: z.number().int(),
     pendingProposalCount: z.number().int(),
     initializedAt: z.string().nullable(),
@@ -40,7 +40,12 @@ export const treasurySchema = z
   .meta({ id: 'Treasury' });
 
 const memberSchema = z
-  .object({ account: z.string(), role: z.string(), addedLedger: z.number().int(), addedAt: z.string() })
+  .object({
+    account: z.string(),
+    role: z.string().describe('Comma-separated roles: `proposer`, `approver`, `executor`, `guardian`'),
+    addedLedger: z.number().int(),
+    addedAt: z.string(),
+  })
   .meta({ id: 'TreasuryMember' });
 
 const recipientSchema = z

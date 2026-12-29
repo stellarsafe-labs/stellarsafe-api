@@ -510,6 +510,7 @@
             "description": "Amount in the token's smallest unit (i128 as decimal string)"
           },
           "department": {
+            "description": "On-chain department number (u32 as decimal string)",
             "type": [
               "string",
               "null"
@@ -522,7 +523,7 @@
           },
           "policyOutdated": {
             "type": "boolean",
-            "description": "True when the treasury policy changed after this proposal; the contract will reject execution"
+            "description": "True when the token's rules changed after this proposal was created, so approvals given before the change no longer count"
           },
           "requiredApprovals": {
             "type": "integer",
@@ -816,6 +817,7 @@
             ]
           },
           "admin": {
+            "description": "Always null: the contract has no admin",
             "type": [
               "string",
               "null"
@@ -834,7 +836,7 @@
                 "type": "null"
               }
             ],
-            "description": "Latest indexed policy. The chain is authoritative."
+            "description": "Latest indexed configuration and asset policies. The chain is authoritative."
           },
           "policyVersion": {
             "anyOf": [
@@ -846,7 +848,8 @@
               {
                 "type": "null"
               }
-            ]
+            ],
+            "description": "`Config.version` of the contract"
           },
           "threshold": {
             "anyOf": [
@@ -858,7 +861,8 @@
               {
                 "type": "null"
               }
-            ]
+            ],
+            "description": "Approvals needed for governance proposals"
           },
           "memberCount": {
             "type": "integer",
@@ -948,7 +952,8 @@
             "type": "string"
           },
           "role": {
-            "type": "string"
+            "type": "string",
+            "description": "Comma-separated roles: `proposer`, `approver`, `executor`, `guardian`"
           },
           "addedLedger": {
             "type": "integer",
@@ -4106,22 +4111,30 @@
                   },
                   "eventTypes": {
                     "default": [],
-                    "maxItems": 12,
+                    "maxItems": 20,
                     "type": "array",
                     "items": {
                       "type": "string",
                       "enum": [
                         "treasury.initialized",
+                        "treasury.paused",
+                        "treasury.deposited",
+                        "treasury.storage_migrated",
                         "member.added",
+                        "member.updated",
                         "member.removed",
-                        "policy.updated",
                         "recipient.added",
                         "recipient.removed",
+                        "policy.updated",
+                        "config.updated",
                         "proposal.created",
                         "proposal.approved",
                         "proposal.approval_revoked",
+                        "proposal.ready",
                         "proposal.executed",
                         "proposal.cancelled",
+                        "proposal.pruned",
+                        "payment.executed",
                         "proposal.expiring"
                       ]
                     }
@@ -4266,22 +4279,30 @@
                     ]
                   },
                   "eventTypes": {
-                    "maxItems": 12,
+                    "maxItems": 20,
                     "type": "array",
                     "items": {
                       "type": "string",
                       "enum": [
                         "treasury.initialized",
+                        "treasury.paused",
+                        "treasury.deposited",
+                        "treasury.storage_migrated",
                         "member.added",
+                        "member.updated",
                         "member.removed",
-                        "policy.updated",
                         "recipient.added",
                         "recipient.removed",
+                        "policy.updated",
+                        "config.updated",
                         "proposal.created",
                         "proposal.approved",
                         "proposal.approval_revoked",
+                        "proposal.ready",
                         "proposal.executed",
                         "proposal.cancelled",
+                        "proposal.pruned",
+                        "payment.executed",
                         "proposal.expiring"
                       ]
                     }

@@ -236,7 +236,7 @@ describe('delivery', () => {
     const body = JSON.parse(hit!.body);
     expect(body).toMatchObject({
       type: 'proposal.created',
-      payload: { treasuryId: id, data: { id: '1', amount: '42' } },
+      payload: { treasuryId: id, data: { proposalId: '1', action: { type: 'Payment', amount: '42' } } },
     });
     expect(body.id).toBe(hit!.headers['x-stellarsafe-delivery']);
 

@@ -4,7 +4,21 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ## [0.1.0] - unreleased
 
+### Changed
+
+- **Breaking:** the indexer reads the events of the real `stellarsafe-contracts` treasury
+  (v0.1.0-rc.1, pinned in `contract.lock.json`), decoded with `@stellarsafe/sdk`. The event names it
+  read before were never emitted by any contract. Activity and webhook `data` follow the new
+  events: `proposalId` replaces `id`, and payment details are under `action`. Run
+  `npm run reproject -- --all` after upgrading.
+- Governance proposals appear in the activity feed and webhooks, but not in the proposal endpoints yet.
+
 ### Added
+
+- Event types `proposal.ready`, `proposal.pruned`, `payment.executed`, `member.updated`,
+  `config.updated`, `treasury.paused`, `treasury.deposited` and `treasury.storage_migrated`.
+- Unknown events from a registered treasury log a warning and count as
+  `indexer_events_total{result="unknown"}`.
 
 - Wallet sign-in via SEP-53 messages and SEP-10 transactions, JWT access tokens, rotating refresh
   tokens with reuse detection.

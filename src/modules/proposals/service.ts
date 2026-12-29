@@ -223,7 +223,7 @@ function toDto(r: Row, approvals: ApprovalDto[] | null) {
     amount: r.amount,
     department: r.department,
     policyVersion: r.policy_version,
-    /** Approvals made under an older policy version are invalidated on-chain. */
+    /** Approvals given before the token's rules changed no longer count on-chain. */
     policyOutdated: r.treasury_policy_version !== null && r.policy_version < r.treasury_policy_version,
     requiredApprovals: r.required_approvals,
     approvalsCount: r.approvals_count,
