@@ -185,12 +185,15 @@ export class Indexer {
         ingested++;
 
         if (!decoded.ok) {
-          indexerEvents.inc({ result: decoded.ignorable ? 'ignored' : 'invalid' });
-          if (!decoded.ignorable) {
-            this.log.error(
-              { eventId: raw.id, contractId: raw.contractId, error: decoded.error },
-              'invalid event',
+          indexerEvents.inc({ result: decoded.ignorable ? 'unknown' : 'invalid' });
+          const source = { eventId: raw.id, contractId: raw.contractId };
+          if (decoded.ignorable) {
+            this.log.warn(
+              { ...source, eventName: decoded.name, txHash: raw.txHash },
+              'unknown event from a registered treasury; stored but not projected',
             );
+          } else {
+            this.log.error({ ...source, error: decoded.error }, 'invalid event');
           }
           continue;
         }

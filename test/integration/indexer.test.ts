@@ -1,7 +1,8 @@
 import { Keypair } from '@stellar/stellar-sdk';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Indexer } from '../../src/indexer/indexer.js';
 import { createLogger } from '../../src/lib/logger.js';
+import { indexerEvents } from '../../src/lib/metrics.js';
 import { createTestApp, login, type TestApp } from '../helpers/app.js';
 import { createTestDatabase, truncateAll, type TestDatabase } from '../helpers/db.js';
 import { EventFactory, randomAccount, randomContractId, sv } from '../helpers/events.js';
@@ -224,6 +225,29 @@ describe('indexer', () => {
     expect(events[1]!.decode_error).toContain('unknown event');
     expect(events[2]!.decode_error).toBeNull();
     expect((await get(`/treasuries/${id}`)).status).toBe('active');
+  });
+
+  it('counts and logs an unknown event from a registered treasury', async () => {
+    const id = randomContractId();
+    const f = new EventFactory(id, 150);
+    await register(id);
+    const unknown = f.event('brand_new_event', { x: sv.u32(1) });
+    t.chain.events.push(unknown);
+
+    const count = async () =>
+      (await indexerEvents.get()).values.find((v) => v.labels.result === 'unknown')?.value ?? 0;
+    const before = await count();
+    const warn = vi.spyOn(log, 'warn');
+    try {
+      await drain();
+      expect(await count()).toBe(before + 1);
+      expect(warn).toHaveBeenCalledWith(
+        { eventId: unknown.id, contractId: id, eventName: 'brand_new_event', txHash: unknown.txHash },
+        expect.stringContaining('unknown event'),
+      );
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it('records events for proposals created before the indexed window as partial', async () => {
