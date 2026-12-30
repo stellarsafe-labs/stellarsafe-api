@@ -16,4 +16,5 @@ The decoder never crashes on malformed or unexpected Soroban events. It either d
 
 ## Pointers
 
+- `@stellarsafe/sdk` parses the events; `src/indexer/decoder.ts` turns the result into JSON and rejects implausible values
 - `src/indexer/decoder.ts`, `test/unit/decoder.test.ts`, `test/helpers/events.ts`

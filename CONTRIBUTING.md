@@ -34,27 +34,26 @@ src/
   server.ts         API entrypoint          worker.ts   indexer + dispatcher entrypoint
   config.ts         env validation          workers.ts  worker wiring + maintenance
   chain/            RPC client (only place that talks to Stellar)
-  indexer/          decoder, projector, indexer loop, reprojection
+  indexer/          decoder, projector, snapshots, checks, indexer loop, reprojection
   modules/<name>/   routes.ts (HTTP + zod schemas) and service.ts (logic)
   db/               Kysely types, migrations
 test/
   unit/             pure functions
   integration/      real Postgres + FakeChain + app.inject
+  e2e/              the API against live testnet (`npm run test:e2e`)
   helpers/          EventFactory builds realistic Soroban events
 ```
 
-## Good first issues
+## Finding something to do
 
-Each comes with clear acceptance criteria:
+Look for [`good first issue`](https://github.com/stellarsafe-labs/stellarsafe-api/labels/good%20first%20issue) or
+[`contributor-task`](https://github.com/stellarsafe-labs/stellarsafe-api/labels/contributor-task). Each comes
+with acceptance criteria. The files in `.github/issues/` are where those issues were created from: merging a
+file with a new title there opens an issue.
 
-| Area          | Task                                                                                            |
-| ------------- | ----------------------------------------------------------------------------------------------- |
-| Notifications | "Proposal expiring soon" reminders (scheduled job, de-duplicated per proposal)                  |
-| API           | `GET /treasuries/:id/spending` showing per-department, per-period totals from `executed` events |
-| Auth          | SEP-10 multisig thresholds (load account signers from Horizon)                                  |
-| Indexer       | Admin endpoint/CLI to reset a treasury's checkpoint for an archival backfill                    |
-| Ops           | OpenTelemetry tracing for HTTP, DB and RPC calls                                                |
-| Tests         | Property-based tests for the decoder (fast-check) using random `ScVal` bodies                   |
+## Code of conduct
+
+This project follows the [Contributor Covenant](CODE_OF_CONDUCT.md).
 
 ## Reporting security issues
 
