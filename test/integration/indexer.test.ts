@@ -2,10 +2,12 @@ import { Keypair } from '@stellar/stellar-sdk';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Indexer } from '../../src/indexer/indexer.js';
 import { createLogger } from '../../src/lib/logger.js';
+import { reprojectTreasury } from '../../src/indexer/reproject.js';
 import { indexerEvents } from '../../src/lib/metrics.js';
 import { createTestApp, login, type TestApp } from '../helpers/app.js';
 import { createTestDatabase, truncateAll, type TestDatabase } from '../helpers/db.js';
 import { EventFactory, randomAccount, randomContractId, sv } from '../helpers/events.js';
+import { demoTreasury } from '../helpers/testnet-events.js';
 
 let tdb: TestDatabase;
 let t: TestApp;
@@ -67,13 +69,22 @@ describe('indexer', () => {
     await register(id);
 
     t.chain.events.push(
-      f.init([alice, bob, carol], 2, alice),
-      f.allowAdded(recipient, 'Vendor'),
-      f.proposed({ id: 1, proposer: alice, recipient, token, amount: 750_0000000n, department: 'eng' }),
+      f.init([alice, bob, carol], 2, { tokens: [token] }),
+      f.configUpdated(0, 1, { type: 'SetRecipientAllowed', recipient, allowed: true }),
+      f.proposed({
+        id: 1,
+        proposer: alice,
+        recipient,
+        token,
+        amount: 750_0000000n,
+        department: 7,
+        configVersion: 1,
+      }),
       f.approved(1, alice, 1),
       f.approved(1, bob, 2),
-      f.revoked(1, bob, 1),
+      f.revoked(1, bob),
       f.approved(1, carol, 2),
+      f.paymentExecuted({ id: 1, token, to: recipient, amount: 750_0000000n }),
       f.executed(1, carol),
     );
     await drain();
@@ -81,9 +92,8 @@ describe('indexer', () => {
     const treasury = await get(`/treasuries/${id}`);
     expect(treasury).toMatchObject({
       status: 'active',
-      admin: alice,
-      policyVersion: 1,
-      threshold: 2,
+      config: { version: 1, governanceThreshold: 2, independentExecutor: false },
+      unknownState: [],
       memberCount: 3,
       indexing: { lastIndexedLedger: 1_000, historyComplete: true },
     });
@@ -92,13 +102,20 @@ describe('indexer', () => {
     expect(members.items.map((m: { account: string }) => m.account).sort()).toEqual(
       [alice, bob, carol].sort(),
     );
-    expect(members.items.find((m: { account: string }) => m.account === alice).role).toBe('admin');
+    expect(members.items.find((m: { account: string }) => m.account === alice).roles).toEqual([
+      'proposer',
+      'approver',
+      'executor',
+      'guardian',
+    ]);
 
     const proposal = await get(`/treasuries/${id}/proposals/1`);
     expect(proposal).toMatchObject({
       status: 'executed',
       amount: '7500000000',
-      department: 'eng',
+      kind: 'payment',
+      department: 7,
+      blockedBy: null,
       recipientAllowlisted: true,
       approvalsCount: 2,
       executed: { by: carol },
@@ -117,11 +134,12 @@ describe('indexer', () => {
       'proposal.approved',
       'proposal.approval_revoked',
       'proposal.approved',
+      'payment.executed',
       'proposal.executed',
     ]);
 
     const outbox = await tdb.db.selectFrom('notification_outbox').select('event_type').execute();
-    expect(outbox).toHaveLength(8);
+    expect(outbox).toHaveLength(9);
   });
 
   it('is idempotent: re-ingesting the same window changes nothing', async () => {
@@ -211,8 +229,8 @@ describe('indexer', () => {
     const alice = randomAccount();
     await register(id);
     t.chain.events.push(
-      f.event('approved', { id: sv.u64(1), approver: sv.u32(7), approvals: sv.u32(1) }),
-      f.event('some_other_event', { x: sv.u32(1) }),
+      f.event('proposal_approved', [sv.u64(1), sv.u32(7)], { approvals: sv.u32(1) }),
+      f.event('some_other_event', [], { x: sv.u32(1) }),
       f.init([alice], 1),
     );
     await drain();
@@ -221,7 +239,7 @@ describe('indexer', () => {
       .select(['event_type', 'decode_error'])
       .orderBy('id')
       .execute();
-    expect(events[0]!.decode_error).toContain('invalid "approved" body');
+    expect(events[0]!.decode_error).toContain('invalid "proposal_approved" event');
     expect(events[1]!.decode_error).toContain('unknown event');
     expect(events[2]!.decode_error).toBeNull();
     expect((await get(`/treasuries/${id}`)).status).toBe('active');
@@ -231,7 +249,7 @@ describe('indexer', () => {
     const id = randomContractId();
     const f = new EventFactory(id, 150);
     await register(id);
-    const unknown = f.event('brand_new_event', { x: sv.u32(1) });
+    const unknown = f.event('brand_new_event', [], { x: sv.u32(1) });
     t.chain.events.push(unknown);
 
     const count = async () =>
@@ -265,31 +283,180 @@ describe('indexer', () => {
     const id = randomContractId();
     const f = new EventFactory(id, 150);
     const [alice, bob, dave] = [randomAccount(), randomAccount(), randomAccount()];
-    const vendor = randomContractId();
+    const [vendor, other] = [randomContractId(), randomContractId()];
     await register(id);
     t.chain.events.push(
-      f.init([alice, bob], 2),
+      f.init([alice, bob], 2, { tokens: [id, other] }),
       f.proposed({ id: 1, proposer: alice, recipient: vendor, token: id, amount: 10 }),
       f.approved(1, bob, 1),
-      f.memberAdded(dave, 'finance'),
-      f.memberRemoved(bob),
-      f.allowAdded(vendor),
-      f.allowRemoved(vendor),
-      f.policyUpdated(3, 1),
-      f.policyUpdated(2, 5), // stale replay: must not win
+      f.proposed({ id: 2, proposer: alice, recipient: vendor, token: other, amount: 10 }),
+      f.approved(2, bob, 1),
+      f.configUpdated(3, 1, { type: 'AddMember', member: dave, roles: 2 }),
+      f.configUpdated(4, 2, { type: 'RemoveMember', member: bob }),
+      f.configUpdated(5, 3, { type: 'SetRecipientAllowed', recipient: vendor, allowed: true }),
+      f.configUpdated(6, 4, { type: 'SetRecipientAllowed', recipient: vendor, allowed: false }),
+      f.configUpdated(7, 5, { type: 'SetGovernanceThreshold', threshold: 1 }),
+      f.configUpdated(8, 6, {
+        type: 'SetBudget',
+        department: 1,
+        token: id,
+        budget: { limit: 5n, period: { type: 'CalendarMonth' } },
+      }),
     );
     await drain();
 
     const treasury = await get(`/treasuries/${id}`);
-    expect(treasury).toMatchObject({ policyVersion: 3, threshold: 1, memberCount: 2 });
+    expect(treasury).toMatchObject({ config: { version: 6, governanceThreshold: 1 }, memberCount: 2 });
     const members = (await get(`/treasuries/${id}/members`)).items;
-    expect(members.find((m: { account: string }) => m.account === dave).role).toBe('finance');
+    expect(members.find((m: { account: string }) => m.account === dave).roles).toEqual(['approver']);
     expect((await get(`/treasuries/${id}/recipients`)).items).toEqual([]);
 
-    const proposal = await get(`/treasuries/${id}/proposals/1`);
-    expect(proposal.policyOutdated).toBe(true);
-    expect(proposal.recipientAllowlisted).toBe(false);
-    expect(proposal.approvals[0]).toMatchObject({ approver: bob, approverIsMember: false });
+    // The budget change resets approvals on payments in that token...
+    const affected = await get(`/treasuries/${id}/proposals/1`);
+    expect(affected).toMatchObject({ policyOutdated: true, approvalsCount: 0, approvals: [] });
+    expect(affected.recipientAllowlisted).toBe(false);
+    // ...and leaves payments in other tokens alone, but bob is no longer an approver.
+    const unaffected = await get(`/treasuries/${id}/proposals/2`);
+    expect(unaffected).toMatchObject({ policyOutdated: false, approvalsCount: 0 });
+    expect(unaffected.approvals[0]).toMatchObject({
+      approver: bob,
+      approverIsMember: false,
+      counts: false,
+    });
+  });
+
+  it('counts only the approvals of current approvers', async () => {
+    const id = randomContractId();
+    const f = new EventFactory(id, 150);
+    const [alice, bob] = [randomAccount(), randomAccount()];
+    await register(id);
+    f.ledger = t.chain.latestLedger;
+    const count = async () => {
+      await drain();
+      f.ledger = ++t.chain.latestLedger; // later events go into a ledger that is not indexed yet
+      return (await get(`/treasuries/${id}/proposals/1`)).approvalsCount;
+    };
+    t.chain.events.push(
+      f.init([alice, bob], 2),
+      f.proposed({ id: 1, proposer: alice, recipient: bob, token: id, amount: 10 }),
+      f.approved(1, alice, 1),
+      f.approved(1, bob, 2),
+    );
+    expect(await count()).toBe(2);
+    t.chain.events.push(f.configUpdated(2, 1, { type: 'UpdateMember', member: bob, roles: 1 }));
+    expect(await count()).toBe(1);
+    t.chain.events.push(f.configUpdated(3, 2, { type: 'UpdateMember', member: bob, roles: 2 }));
+    expect(await count()).toBe(2); // the approval was never revoked, so it counts again
+    t.chain.events.push(
+      f.configUpdated(4, 3, { type: 'UpdateMember', member: bob, roles: 1 }),
+      f.revoked(1, bob),
+    );
+    expect(await count()).toBe(1); // revoking an approval that did not count changes nothing
+  });
+
+  it('ignores deposits of tokens without an asset policy', async () => {
+    const id = randomContractId();
+    const f = new EventFactory(id, 150);
+    const [alice, token, fake] = [randomAccount(), randomContractId(), randomContractId()];
+    await register(id);
+    t.chain.events.push(
+      f.init([alice], 1, { tokens: [token] }),
+      f.deposited(fake, alice, 10n ** 30n),
+      f.deposited(token, alice, 5),
+    );
+    await drain();
+
+    const activity = await get(`/treasuries/${id}/activity?type=treasury.deposited`);
+    expect(activity.items.map((a: { data: { token: string } }) => a.data.token)).toEqual([token]);
+    const outbox = await tdb.db
+      .selectFrom('notification_outbox')
+      .select('payload')
+      .where('event_type', '=', 'treasury.deposited')
+      .execute();
+    expect(outbox).toHaveLength(1);
+    // The raw log keeps both.
+    const raw = await tdb.db
+      .selectFrom('chain_events')
+      .select('id')
+      .where('event_type', '=', 'deposited')
+      .execute();
+    expect(raw).toHaveLength(2);
+  });
+
+  it('indexes the real testnet demo treasury', async () => {
+    const id = demoTreasury.contractId;
+    t.chain.latestLedger = 6_510_000;
+    t.chain.oldestLedger = 6_390_000;
+    indexer = new Indexer(tdb.db, t.chain, log, { windowLedgers: 2_000, pollIntervalMs: 10 });
+    await register(id, 6_504_000);
+    t.chain.events.push(...demoTreasury.events);
+    await drain();
+
+    // Expected values: stellarsafe-contracts docs/TESTNET.md.
+    const treasury = await get(`/treasuries/${id}`);
+    expect(treasury).toMatchObject({
+      status: 'active',
+      memberCount: 4,
+      config: {
+        version: 3,
+        governanceThreshold: 2,
+        paused: false,
+        allowlistEnabled: true,
+        governanceDelay: '60',
+      },
+    });
+    const members = (await get(`/treasuries/${id}/members`)).items.map((m: { roles: string[] }) =>
+      m.roles.join(),
+    );
+    expect(members.sort()).toEqual([
+      'approver',
+      'guardian',
+      'proposer,approver',
+      'proposer,approver,executor',
+    ]);
+    expect((await get(`/treasuries/${id}/recipients`)).items).toHaveLength(2); // vendor + stranger
+
+    const proposals = (await get(`/treasuries/${id}/proposals`)).items.map(
+      (p: {
+        id: string;
+        status: string;
+        amount: string | null;
+        requiredApprovals: number;
+        action: { type: string };
+      }) => [p.id, p.status, p.amount ?? p.action.type, p.requiredApprovals],
+    );
+    expect(proposals).toEqual([
+      ['9', 'executed', 'Unpause', 2],
+      ['8', 'executed', '100000000', 1],
+      ['7', 'cancelled', 'Upgrade', 2],
+      ['6', 'executed', '15000000000', 2],
+      ['5', 'executed', 'SetPaymentTimelock', 2],
+      ['4', 'executed', 'SetRecipientAllowed', 2],
+      ['3', 'cancelled', '17000000000', 2],
+      ['2', 'executed', '4000000000', 1],
+      ['1', 'executed', '7500000000', 2],
+      ['0', 'executed', '1000000000', 1],
+    ]);
+    // Created at version 2 and executed at 3: an unrelated change (Unpause) does not outdate it.
+    expect((await get(`/treasuries/${id}/proposals/8`)).policyOutdated).toBe(false);
+
+    const paid = (await get(`/treasuries/${id}/activity?type=payment.executed`)).items;
+    const total = paid.reduce((n: bigint, a: { data: { amount: string } }) => n + BigInt(a.data.amount), 0n);
+    expect(total).toBe(27_600_000_000n); // the vendor's final balance
+
+    const undecoded = await tdb.db
+      .selectFrom('chain_events')
+      .select('id')
+      .where('decode_error', 'is not', null)
+      .execute();
+    expect(undecoded).toEqual([]);
+
+    // Rebuilding from the raw log gives the same answers.
+    const views = ['', '/members', '/recipients', '/proposals'];
+    const read = () => Promise.all(views.map((v) => get(`/treasuries/${id}${v}`)));
+    const before = await read();
+    await reprojectTreasury(tdb.db, id);
+    expect(await read()).toEqual(before);
   });
 
   it('never double-applies when two indexers race', async () => {

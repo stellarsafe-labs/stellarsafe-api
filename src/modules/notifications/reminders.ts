@@ -30,6 +30,7 @@ export async function queueExpiryReminders(db: DB, windowHours: number, now = ne
         'data', jsonb_build_object(
           'id', p.proposal_id::text,
           'proposer', p.proposer,
+          'action', p.action,
           'recipient', p.recipient,
           'token', p.token,
           'amount', p.amount::text,

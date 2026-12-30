@@ -496,38 +496,145 @@
           "proposer": {
             "type": "string"
           },
-          "recipient": {
-            "type": "string"
-          },
-          "recipientAllowlisted": {
-            "type": "boolean"
-          },
-          "token": {
-            "type": "string"
-          },
-          "amount": {
+          "kind": {
             "type": "string",
-            "description": "Amount in the token's smallest unit (i128 as decimal string)"
+            "enum": [
+              "payment",
+              "governance"
+            ]
           },
-          "department": {
+          "action": {
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "type"
+            ],
+            "additionalProperties": {},
+            "description": "What the proposal does, for example `{ \"type\": \"AddMember\", \"member\": \"G…\", \"roles\": 2 }`"
+          },
+          "recipient": {
+            "description": "Null, like token, amount and department, unless a payment",
             "type": [
               "string",
               "null"
             ]
           },
+          "recipientAllowlisted": {
+            "description": "Null if unknown, or not a payment",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "token": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "amount": {
+            "description": "Amount in the token's smallest unit (i128 as decimal string)",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "department": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "On-chain department number (u32)"
+          },
           "policyVersion": {
             "type": "integer",
             "minimum": -9007199254740991,
-            "maximum": 9007199254740991
+            "maximum": 9007199254740991,
+            "description": "`Config.version` when the proposal was created"
           },
           "policyOutdated": {
             "type": "boolean",
-            "description": "True when the treasury policy changed after this proposal; the contract will reject execution"
+            "description": "True when the rules changed after this proposal was created, so approvals given before the change no longer count"
+          },
+          "blockedBy": {
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "anyOf": [
+                      {
+                        "type": "integer",
+                        "minimum": -9007199254740991,
+                        "maximum": 9007199254740991
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "Contract error code, or null when `name` is `Unknown`"
+                  },
+                  "name": {
+                    "type": "string",
+                    "description": "Contract error name, such as `InsufficientApprovals` or `TimelockActive`"
+                  },
+                  "message": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "code",
+                  "name",
+                  "message"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why the proposal cannot be executed now, by the same checks as `get_proposal_state`. Null if nothing known blocks it, or if it is closed. Whether a given member may execute it is not covered."
+          },
+          "timelockSeconds": {
+            "description": "How long an open proposal must wait once approved. Null if it need not, or is closed",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "readyAt": {
+            "description": "When the timelock ends. Null until the proposal has its approvals, or without a timelock",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "pruned": {
+            "type": "boolean",
+            "description": "True when the contract has deleted its copy of the proposal"
           },
           "requiredApprovals": {
-            "type": "integer",
-            "minimum": -9007199254740991,
-            "maximum": 9007199254740991
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Null when the token has no known policy"
           },
           "approvalsCount": {
             "type": "integer",
@@ -543,18 +650,35 @@
                   "type": "string"
                 },
                 "ledger": {
-                  "type": "integer",
-                  "minimum": -9007199254740991,
-                  "maximum": 9007199254740991
+                  "anyOf": [
+                    {
+                      "type": "integer",
+                      "minimum": -9007199254740991,
+                      "maximum": 9007199254740991
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
                 },
                 "txHash": {
-                  "type": "string"
+                  "type": [
+                    "string",
+                    "null"
+                  ]
                 },
                 "approvedAt": {
-                  "type": "string"
+                  "type": [
+                    "string",
+                    "null"
+                  ]
                 },
                 "approverIsMember": {
                   "type": "boolean"
+                },
+                "counts": {
+                  "type": "boolean",
+                  "description": "False when the approver no longer has the approver role"
                 }
               },
               "required": [
@@ -562,7 +686,8 @@
                 "ledger",
                 "txHash",
                 "approvedAt",
-                "approverIsMember"
+                "approverIsMember",
+                "counts"
               ],
               "additionalProperties": false
             }
@@ -574,15 +699,25 @@
             "type": "object",
             "properties": {
               "ledger": {
-                "type": "integer",
-                "minimum": -9007199254740991,
-                "maximum": 9007199254740991
+                "anyOf": [
+                  {
+                    "type": "integer",
+                    "minimum": -9007199254740991,
+                    "maximum": 9007199254740991
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
               },
               "at": {
                 "type": "string"
               },
               "txHash": {
-                "type": "string"
+                "type": [
+                  "string",
+                  "null"
+                ]
               }
             },
             "required": [
@@ -604,13 +739,14 @@
                     ]
                   },
                   "at": {
+                    "type": "string"
+                  },
+                  "txHash": {
+                    "description": "Null, like `by`, when the event was not indexed",
                     "type": [
                       "string",
                       "null"
                     ]
-                  },
-                  "txHash": {
-                    "type": "string"
                   }
                 },
                 "required": [
@@ -637,13 +773,14 @@
                     ]
                   },
                   "at": {
+                    "type": "string"
+                  },
+                  "txHash": {
+                    "description": "Null, like `by`, when the event was not indexed",
                     "type": [
                       "string",
                       "null"
                     ]
-                  },
-                  "txHash": {
-                    "type": "string"
                   }
                 },
                 "required": [
@@ -719,6 +856,8 @@
           "treasuryId",
           "status",
           "proposer",
+          "kind",
+          "action",
           "recipient",
           "recipientAllowlisted",
           "token",
@@ -726,6 +865,10 @@
           "department",
           "policyVersion",
           "policyOutdated",
+          "blockedBy",
+          "timelockSeconds",
+          "readyAt",
+          "pruned",
           "requiredApprovals",
           "approvalsCount",
           "expiresAt",
@@ -815,28 +958,64 @@
               "null"
             ]
           },
-          "admin": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "policy": {
+          "config": {
             "anyOf": [
               {
                 "type": "object",
-                "propertyNames": {
-                  "type": "string"
+                "properties": {
+                  "governanceThreshold": {
+                    "type": "integer",
+                    "minimum": -9007199254740991,
+                    "maximum": 9007199254740991,
+                    "description": "Approvals every governance proposal needs"
+                  },
+                  "governanceDelay": {
+                    "type": "string",
+                    "description": "Seconds a governance proposal waits once approved"
+                  },
+                  "maxProposalTtl": {
+                    "type": "string",
+                    "description": "Longest lifetime of a proposal, in seconds"
+                  },
+                  "allowlistEnabled": {
+                    "type": "boolean"
+                  },
+                  "paused": {
+                    "type": "boolean",
+                    "description": "True when a guardian stopped all payments"
+                  },
+                  "version": {
+                    "type": "integer",
+                    "minimum": -9007199254740991,
+                    "maximum": 9007199254740991,
+                    "description": "Goes up with every executed governance proposal"
+                  },
+                  "independentExecutor": {
+                    "description": "True when nobody may execute a proposal they approved. Null if unknown",
+                    "type": [
+                      "boolean",
+                      "null"
+                    ]
+                  }
                 },
-                "additionalProperties": {}
+                "required": [
+                  "governanceThreshold",
+                  "governanceDelay",
+                  "maxProposalTtl",
+                  "allowlistEnabled",
+                  "paused",
+                  "version",
+                  "independentExecutor"
+                ],
+                "additionalProperties": false
               },
               {
                 "type": "null"
               }
             ],
-            "description": "Latest indexed policy. The chain is authoritative."
+            "description": "Latest indexed configuration, null until known. The chain is authoritative."
           },
-          "policyVersion": {
+          "storageVersion": {
             "anyOf": [
               {
                 "type": "integer",
@@ -848,17 +1027,12 @@
               }
             ]
           },
-          "threshold": {
-            "anyOf": [
-              {
-                "type": "integer",
-                "minimum": -9007199254740991,
-                "maximum": 9007199254740991
-              },
-              {
-                "type": "null"
-              }
-            ]
+          "unknownState": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Parts of the state the index does not fully know, because events are missing: `budgets`, `recipients`, `paymentTimelocks`, `independentExecutor` or `proposals`"
           },
           "memberCount": {
             "type": "integer",
@@ -927,10 +1101,9 @@
           "description",
           "status",
           "wasmHash",
-          "admin",
-          "policy",
-          "policyVersion",
-          "threshold",
+          "config",
+          "storageVersion",
+          "unknownState",
           "memberCount",
           "pendingProposalCount",
           "initializedAt",
@@ -947,21 +1120,40 @@
           "account": {
             "type": "string"
           },
-          "role": {
-            "type": "string"
+          "roles": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "proposer",
+                "approver",
+                "executor",
+                "guardian"
+              ]
+            }
           },
           "addedLedger": {
-            "type": "integer",
-            "minimum": -9007199254740991,
-            "maximum": 9007199254740991
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "addedAt": {
-            "type": "string"
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
           "account",
-          "role",
+          "roles",
           "addedLedger",
           "addedAt"
         ],
@@ -980,12 +1172,22 @@
             ]
           },
           "addedLedger": {
-            "type": "integer",
-            "minimum": -9007199254740991,
-            "maximum": 9007199254740991
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "addedAt": {
-            "type": "string"
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
@@ -993,6 +1195,153 @@
           "label",
           "addedLedger",
           "addedAt"
+        ],
+        "additionalProperties": false
+      },
+      "AssetPolicy": {
+        "type": "object",
+        "properties": {
+          "token": {
+            "type": "string"
+          },
+          "maxAmount": {
+            "type": "string",
+            "description": "Largest single payment"
+          },
+          "tiers": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "minAmount": {
+                  "type": "string"
+                },
+                "approvals": {
+                  "type": "integer",
+                  "minimum": -9007199254740991,
+                  "maximum": 9007199254740991
+                }
+              },
+              "required": [
+                "minAmount",
+                "approvals"
+              ],
+              "additionalProperties": false
+            },
+            "description": "A payment needs the approvals of the highest tier it reaches"
+          },
+          "timelock": {
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "delayFrom": {
+                    "type": "string"
+                  },
+                  "delay": {
+                    "type": "string",
+                    "description": "Seconds"
+                  }
+                },
+                "required": [
+                  "delayFrom",
+                  "delay"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Payments of at least `delayFrom` wait this long once approved. If the treasury lists `paymentTimelocks` in `unknownState`, null means unknown"
+          }
+        },
+        "required": [
+          "token",
+          "maxAmount",
+          "tiers",
+          "timelock"
+        ],
+        "additionalProperties": false
+      },
+      "Budget": {
+        "type": "object",
+        "properties": {
+          "department": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "token": {
+            "type": "string"
+          },
+          "limit": {
+            "type": "string",
+            "description": "Most the department can spend per window"
+          },
+          "period": {
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "type"
+            ],
+            "additionalProperties": {},
+            "description": "`CalendarMonth`, `CalendarQuarter` or `Fixed`"
+          },
+          "window": {
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string"
+                  },
+                  "start": {
+                    "type": "string"
+                  },
+                  "end": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "id",
+                  "start",
+                  "end"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The current window (UTC). Null for a period this version does not know"
+          },
+          "spent": {
+            "description": "Spent in the current window",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "remaining": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "department",
+          "token",
+          "limit",
+          "period",
+          "window",
+          "spent",
+          "remaining"
         ],
         "additionalProperties": false
       }
@@ -2650,10 +2999,287 @@
                       "items": {
                         "$ref": "#/components/schemas/AllowlistedRecipient"
                       }
+                    },
+                    "complete": {
+                      "type": "boolean",
+                      "description": "False when there may be more than listed, because the contract cannot list them"
+                    }
+                  },
+                  "required": [
+                    "items",
+                    "complete"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/treasuries/{id}/policies": {
+      "get": {
+        "summary": "Payment rules per token (indexed from chain)",
+        "tags": [
+          "treasuries"
+        ],
+        "description": "A token without a policy cannot be paid out.",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string"
+            },
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "description": "Soroban contract ID (C...)"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/AssetPolicy"
+                      }
                     }
                   },
                   "required": [
                     "items"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/treasuries/{id}/budgets": {
+      "get": {
+        "summary": "Budgets per department and token, with current spending (indexed from chain)",
+        "tags": [
+          "treasuries"
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "string"
+            },
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "description": "Soroban contract ID (C...)"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/Budget"
+                      }
+                    },
+                    "complete": {
+                      "type": "boolean",
+                      "description": "False when there may be more than listed, because the contract cannot list them"
+                    }
+                  },
+                  "required": [
+                    "items",
+                    "complete"
                   ],
                   "additionalProperties": false
                 }
@@ -2767,7 +3393,7 @@
             "in": "query",
             "name": "tokens",
             "required": false,
-            "description": "Comma-separated token contract IDs; defaults to tokens seen in proposals"
+            "description": "Comma-separated token contract IDs; defaults to tokens with a policy or seen in proposals"
           },
           {
             "schema": {
@@ -2923,7 +3549,7 @@
     },
     "/treasuries/{id}/proposals": {
       "get": {
-        "summary": "List payment proposals",
+        "summary": "List payment and governance proposals",
         "tags": [
           "proposals"
         ],
@@ -2940,6 +3566,18 @@
             },
             "in": "query",
             "name": "status",
+            "required": false
+          },
+          {
+            "schema": {
+              "type": "string",
+              "enum": [
+                "payment",
+                "governance"
+              ]
+            },
+            "in": "query",
+            "name": "kind",
             "required": false
           },
           {
@@ -3241,7 +3879,7 @@
         "tags": [
           "proposals"
         ],
-        "description": "Call before proposing on-chain, then pass the returned `metadataHash` to `propose_payment`. Metadata is content-addressed, immutable and only linked to proposals that commit to its hash.",
+        "description": "Call before proposing on-chain, then pass the returned `metadataHash` to `propose` or `propose_payment`. Metadata is content-addressed, immutable and only linked to proposals that commit to its hash.",
         "requestBody": {
           "required": true,
           "content": {
@@ -4106,22 +4744,31 @@
                   },
                   "eventTypes": {
                     "default": [],
-                    "maxItems": 12,
+                    "maxItems": 21,
                     "type": "array",
                     "items": {
                       "type": "string",
                       "enum": [
                         "treasury.initialized",
+                        "treasury.paused",
+                        "treasury.deposited",
+                        "treasury.storage_migrated",
                         "member.added",
+                        "member.updated",
                         "member.removed",
-                        "policy.updated",
                         "recipient.added",
                         "recipient.removed",
+                        "policy.updated",
+                        "config.updated",
                         "proposal.created",
                         "proposal.approved",
                         "proposal.approval_revoked",
+                        "proposal.ready",
                         "proposal.executed",
                         "proposal.cancelled",
+                        "proposal.pruned",
+                        "payment.executed",
+                        "proposal.vetoable",
                         "proposal.expiring"
                       ]
                     }
@@ -4266,22 +4913,31 @@
                     ]
                   },
                   "eventTypes": {
-                    "maxItems": 12,
+                    "maxItems": 21,
                     "type": "array",
                     "items": {
                       "type": "string",
                       "enum": [
                         "treasury.initialized",
+                        "treasury.paused",
+                        "treasury.deposited",
+                        "treasury.storage_migrated",
                         "member.added",
+                        "member.updated",
                         "member.removed",
-                        "policy.updated",
                         "recipient.added",
                         "recipient.removed",
+                        "policy.updated",
+                        "config.updated",
                         "proposal.created",
                         "proposal.approved",
                         "proposal.approval_revoked",
+                        "proposal.ready",
                         "proposal.executed",
                         "proposal.cancelled",
+                        "proposal.pruned",
+                        "payment.executed",
+                        "proposal.vetoable",
                         "proposal.expiring"
                       ]
                     }

@@ -6,7 +6,7 @@ import { Indexer } from '../../src/indexer/indexer.js';
 import { SecretBox } from '../../src/lib/crypto.js';
 import { createLogger } from '../../src/lib/logger.js';
 import { NotificationDispatcher } from '../../src/modules/notifications/dispatcher.js';
-import { renderEmail } from '../../src/modules/notifications/formats.js';
+import { renderEmail, summarize } from '../../src/modules/notifications/formats.js';
 import { queueExpiryReminders } from '../../src/modules/notifications/reminders.js';
 import { sendWebhook } from '../../src/modules/notifications/sender.js';
 import { createWorkers, runMaintenance } from '../../src/workers.js';
@@ -90,14 +90,14 @@ async function setup(expiresInHours: number[]) {
   });
   const f = new EventFactory(id, 10);
   t.chain.latestLedger = 100;
-  t.chain.events.push(f.init([member.account], 1));
+  t.chain.events.push(f.init([member.account], 2));
   expiresInHours.forEach((h, i) =>
     t.chain.events.push(
       f.proposed({
         id: i + 1,
         proposer: member.account,
         recipient: randomAccount(),
-        token: randomContractId(),
+        token: id,
         amount: 5_000_000_000n,
         expiresAt: nowSec() + Math.round(h * HOUR),
       }),
@@ -125,6 +125,21 @@ describe('proposal expiry reminders', () => {
     });
     const data = (rows[0]!.payload as { data: { expires_at: string } }).data;
     expect(data.expires_at).toMatch(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/);
+  });
+
+  it('also covers governance proposals', async () => {
+    const { f, member } = await setup([]);
+    t.chain.latestLedger = 200;
+    f.ledger = 150;
+    const action = { type: 'RemoveMember', member: randomAccount() } as const;
+    t.chain.events.push(
+      f.proposedAction({ id: 1, proposer: member.account, action, expiresAt: nowSec() + HOUR }),
+    );
+    await indexAll();
+    expect(await queueExpiryReminders(tdb.db, 24)).toBe(1);
+    const payload = (await expiringRows())[0]!.payload as Parameters<typeof summarize>[0];
+    expect(payload).toMatchObject({ data: { id: '1', action, amount: null, recipient: null } });
+    expect(summarize(payload)).toMatch(/\(0\/2 approvals\): remove member G/);
   });
 
   it('does not remind again after the treasury is reprojected', async () => {

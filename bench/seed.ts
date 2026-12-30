@@ -31,7 +31,14 @@ await db
       registered_by: member,
       start_ledger: 1,
       last_indexed_ledger: 1_000_000,
-      policy: JSON.stringify({ version: 1, threshold: 2 }),
+      config: JSON.stringify({
+        governanceThreshold: 2,
+        governanceDelay: '60',
+        maxProposalTtl: '604800',
+        allowlistEnabled: true,
+        paused: false,
+        version: 1,
+      }),
       policy_version: 1,
       threshold: 2,
       created_at: new Date(now - i * 1000),
@@ -43,7 +50,7 @@ const members = ids.flatMap((id) =>
   Array.from({ length: 5 }, (_, j) => ({
     contract_id: id,
     account: id === big && j === 0 ? member : Keypair.random().publicKey(),
-    role: 'member',
+    roles: 7,
     added_ledger: 1,
     added_at: new Date(),
   })),
@@ -57,9 +64,9 @@ for (let i = 0; i < members.length; i += 1000) {
 
 const token = cid();
 await sql`
-  INSERT INTO proposals (contract_id, proposal_id, proposer, recipient, token, amount, policy_version,
+  INSERT INTO proposals (contract_id, proposal_id, proposer, action_type, action, recipient, token, amount, policy_version,
     required_approvals, approvals_count, status, expires_at, created_ledger, created_at, created_tx, updated_ledger)
-  SELECT ${big}, g, ${member}, ${member}, ${token}, g * 1000, 1, 2, g % 3,
+  SELECT ${big}, g, ${member}, 'Payment', '{"type":"Payment"}', ${member}, ${token}, g * 1000, 1, 2, g % 3,
     (ARRAY['pending','executed','cancelled'])[1 + g % 3], now() + interval '1 day' * (g % 7 - 3),
     g, now() - interval '1 minute' * g, md5(g::text), g
   FROM generate_series(1, 20000) g

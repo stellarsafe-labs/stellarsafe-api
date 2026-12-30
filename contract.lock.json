@@ -1,0 +1,8 @@
+{
+  "repository": "stellarsafe-labs/stellarsafe-contracts",
+  "tag": "v0.1.0-rc.1",
+  "wasm": {
+    "asset": "stellarsafe_treasury.wasm",
+    "sha256": "95d307ca25de958bf03f302049171025952556233483551ae9f209b7952a7e1f"
+  }
+}

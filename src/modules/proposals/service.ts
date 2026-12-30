@@ -5,7 +5,11 @@ import type { Proposal } from '../../db/schema.js';
 import { sha256Hex } from '../../lib/crypto.js';
 import { notFound } from '../../lib/errors.js';
 import { decodeCursor, paginate } from '../../lib/pagination.js';
+import { ROLE_BITS } from '@stellarsafe/sdk';
+import type { DecodedAction } from '../../indexer/decoder.js';
+import type { ContractBudget, ContractConfig } from '../../indexer/state.js';
 import { recordApiActivity } from '../activity/service.js';
+import { blockedBy, type OpenProposal, timelockSeconds } from './blocked.js';
 import type { TreasuryService } from '../treasuries/service.js';
 
 export type ProposalStatus = 'pending' | 'expired' | 'executed' | 'cancelled';
@@ -34,13 +38,23 @@ export function canonicalMetadata(m: MetadataInput): string {
 export const metadataHash = (m: MetadataInput) => sha256Hex(canonicalMetadata(m));
 
 type Row = Proposal & {
-  treasury_policy_version: number | null;
   meta_title: string | null;
   meta_description: string | null;
   meta_category: string | null;
   meta_external_url: string | null;
   meta_created_by: string | null;
   recipient_allowlisted: boolean;
+  has_stale_approvals: boolean;
+  config: unknown;
+  unknown_state: string[];
+  max_amount: string | null;
+  delay_from: string | null;
+  delay_seconds: string | null;
+  budget_known: boolean;
+  limit_amount: string | null;
+  period: unknown;
+  usage_window: string | null;
+  usage_spent: string | null;
 };
 
 const listCursor = z.tuple([z.string().regex(/^\d+$/)]);
@@ -58,9 +72,40 @@ export class ProposalService {
       .leftJoin('proposal_metadata as m', (j) =>
         j.onRef('m.contract_id', '=', 'p.contract_id').onRef('m.metadata_hash', '=', 'p.metadata_hash'),
       )
+      .leftJoin('treasury_asset_policies as ap', (j) =>
+        j.onRef('ap.contract_id', '=', 'p.contract_id').onRef('ap.token', '=', 'p.token'),
+      )
+      .leftJoin('treasury_payment_timelocks as tl', (j) =>
+        j.onRef('tl.contract_id', '=', 'p.contract_id').onRef('tl.token', '=', 'p.token'),
+      )
+      .leftJoin('treasury_budgets as b', (j) =>
+        j
+          .onRef('b.contract_id', '=', 'p.contract_id')
+          .onRef('b.token', '=', 'p.token')
+          .on(sql<boolean>`b.department::text = p.department`),
+      )
       .selectAll('p')
       .select((eb) => [
-        't.policy_version as treasury_policy_version',
+        't.config',
+        't.unknown_state',
+        'ap.max_amount',
+        'tl.delay_from',
+        'tl.delay_seconds',
+        sql<boolean>`b.token IS NOT NULL`.as('budget_known'),
+        'b.limit_amount',
+        'b.period',
+        'b.usage_window',
+        'b.usage_spent',
+        eb
+          .exists(
+            eb
+              .selectFrom('proposal_approvals as sa')
+              .whereRef('sa.contract_id', '=', 'p.contract_id')
+              .whereRef('sa.proposal_id', '=', 'p.proposal_id')
+              .where('sa.stale', '=', true)
+              .select('sa.approver'),
+          )
+          .as('has_stale_approvals'),
         'm.title as meta_title',
         'm.description as meta_description',
         'm.category as meta_category',
@@ -83,6 +128,7 @@ export class ProposalService {
     contractId: string,
     opts: {
       status?: ProposalStatus | undefined;
+      kind?: 'payment' | 'governance' | undefined;
       proposer?: string | undefined;
       limit: number;
       cursor?: string | undefined;
@@ -104,6 +150,7 @@ export class ProposalService {
         q = q.where('p.status', '=', opts.status);
         break;
     }
+    if (opts.kind) q = q.where('p.action_type', opts.kind === 'payment' ? '=' : '!=', 'Payment');
     if (opts.proposer) q = q.where('p.proposer', '=', opts.proposer);
     if (after) q = q.where('p.proposal_id', '<', after[0]);
     const rows = (await q
@@ -130,9 +177,11 @@ export class ProposalService {
         'a.tx_hash',
         'a.approved_at',
         sql<boolean>`mem.account IS NOT NULL`.as('is_member'),
+        sql<boolean>`coalesce(mem.roles & ${ROLE_BITS.Approver} <> 0, false)`.as('is_approver'),
       ])
       .where('a.contract_id', '=', contractId)
       .where('a.proposal_id', '=', proposalId)
+      .where('a.stale', '=', false)
       .orderBy('a.ledger')
       .execute();
     return toDto(
@@ -141,8 +190,10 @@ export class ProposalService {
         approver: a.approver,
         ledger: a.ledger,
         txHash: a.tx_hash,
-        approvedAt: a.approved_at.toISOString(),
+        approvedAt: a.approved_at?.toISOString() ?? null,
         approverIsMember: a.is_member,
+        // A closed proposal keeps the approvals it closed with.
+        counts: row.status !== 'pending' || a.is_approver,
       })),
     );
   }
@@ -205,36 +256,76 @@ export function computeStatus(p: Pick<Proposal, 'status' | 'expires_at'>, now = 
 
 type ApprovalDto = {
   approver: string;
-  ledger: number;
-  txHash: string;
-  approvedAt: string;
+  ledger: number | null;
+  txHash: string | null;
+  approvedAt: string | null;
   approverIsMember: boolean;
+  counts: boolean;
 };
 
+function openProposal(r: Row): OpenProposal {
+  const budget =
+    r.limit_amount !== null
+      ? {
+          limit: r.limit_amount,
+          period: r.period as ContractBudget['period'],
+          usage:
+            r.usage_window !== null && r.usage_spent !== null
+              ? { window: r.usage_window, spent: r.usage_spent }
+              : null,
+        }
+      : r.budget_known || !r.unknown_state.includes('budgets')
+        ? null
+        : undefined;
+  return {
+    payment: r.amount !== null ? { amount: r.amount, recipientAllowed: r.recipient_allowlisted } : null,
+    config: r.config as ContractConfig | null,
+    maxAmount: r.max_amount,
+    budget,
+    timelock:
+      r.delay_from !== null && r.delay_seconds !== null
+        ? { delayFrom: r.delay_from, delay: r.delay_seconds }
+        : null,
+    unknown: r.unknown_state,
+    approvals: r.approvals_count,
+    required: r.required_approvals,
+    readyAt: r.ready_at,
+    expiresAt: r.expires_at,
+  };
+}
+
 function toDto(r: Row, approvals: ApprovalDto[] | null) {
+  const now = new Date();
+  const open = r.status === 'pending' ? openProposal(r) : null;
+  const allowlistUnknown = !r.recipient_allowlisted && r.unknown_state.includes('recipients');
   return {
     id: r.proposal_id,
     treasuryId: r.contract_id,
-    status: computeStatus(r),
+    status: computeStatus(r, now),
     proposer: r.proposer,
+    kind: r.action_type === 'Payment' ? ('payment' as const) : ('governance' as const),
+    action: r.action as DecodedAction,
     recipient: r.recipient,
-    recipientAllowlisted: r.recipient_allowlisted,
+    recipientAllowlisted: r.recipient === null || allowlistUnknown ? null : r.recipient_allowlisted,
     token: r.token,
     amount: r.amount,
-    department: r.department,
+    department: r.department === null ? null : Number(r.department),
     policyVersion: r.policy_version,
-    /** Approvals made under an older policy version are invalidated on-chain. */
-    policyOutdated: r.treasury_policy_version !== null && r.policy_version < r.treasury_policy_version,
+    policyOutdated: r.approvals_reset_ledger !== null || r.has_stale_approvals,
+    blockedBy: open && blockedBy(open, now),
+    timelockSeconds: open && timelockSeconds(open),
+    readyAt: r.ready_at?.toISOString() ?? null,
+    pruned: r.pruned_ledger !== null,
     requiredApprovals: r.required_approvals,
     approvalsCount: r.approvals_count,
     ...(approvals ? { approvals } : {}),
     expiresAt: r.expires_at.toISOString(),
     created: { ledger: r.created_ledger, at: r.created_at.toISOString(), txHash: r.created_tx },
-    executed: r.executed_tx
-      ? { by: r.executed_by, at: r.executed_at?.toISOString() ?? null, txHash: r.executed_tx }
+    executed: r.executed_at
+      ? { by: r.executed_by, at: r.executed_at.toISOString(), txHash: r.executed_tx }
       : null,
-    cancelled: r.cancelled_tx
-      ? { by: r.cancelled_by, at: r.cancelled_at?.toISOString() ?? null, txHash: r.cancelled_tx }
+    cancelled: r.cancelled_at
+      ? { by: r.cancelled_by, at: r.cancelled_at.toISOString(), txHash: r.cancelled_tx }
       : null,
     metadataHash: r.metadata_hash,
     // Metadata is joined by content hash, so if present it matches what the proposer committed to on-chain.

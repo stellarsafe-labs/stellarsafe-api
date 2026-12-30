@@ -12,6 +12,31 @@ The same image runs three roles:
 
 For small deployments, `RUN_WORKERS=true` runs the worker inside the API process.
 
+## Testnet deployment on Render
+
+[`render.yaml`](../render.yaml) describes a small public **testnet** deployment: the API and worker in one
+service, and a Postgres database that is only reachable from Render's private network. At Render's prices of
+December 2026 that is $7 + $6 + $0.30 for 1 GB of storage, about **$13.30 a month** before tax and extra
+bandwidth. Check [their prices](https://render.com/pricing) first.
+
+1. In the Render dashboard, create a Blueprint from this repository. It asks for `CORS_ORIGINS`: the URL of
+   the web app.
+2. Save a copy of the generated `SECRETS_ENCRYPTION_KEY` somewhere safe.
+3. In the service's shell, run `node dist/cli/demo.js` to register and index the shared demo treasury.
+4. Check `/health/ready`.
+
+Migrations run before each deploy. Deploys are started by hand (`autoDeployTrigger: off`). After an upgrade
+that asks for it, run `node dist/cli/reproject.js --all` in the shell.
+
+Things to know:
+
+- Only treasuries running the contract pinned in `contract.lock.json` can be registered. Update
+  `TRUSTED_WASM_HASHES` along with it; a test compares the two.
+- Client IPs come from `X-Forwarded-For`. Render reportedly keeps values sent by the client, which would
+  let someone get around the per-IP rate limits. Check this before relying on them.
+- Keep one instance, or add Redis: rate limits are kept in memory.
+- The public testnet RPC is rate-limited and has no uptime guarantee.
+
 ## Production checklist
 
 - [ ] `NODE_ENV=production` (HTTPS-only webhooks, JSON logs)
@@ -43,6 +68,7 @@ Prometheus metrics (prefix `stellarsafe_`):
 | `indexer_errors_total`                   | rate > 0 for 10 min                                           |
 | `indexer_events_total{result="invalid"}` | any increase: a contract/decoder mismatch                     |
 | `indexer_events_total{result="unknown"}` | any increase: a treasury emits events this version can't read |
+| `indexer_state_mismatches_total`         | any increase: a projector bug, or a contract it can't follow  |
 | `notification_deliveries_total{result}`  | dead/failure ratio                                            |
 | `http_request_duration_seconds`          | p95 latency, 5xx rate                                         |
 
@@ -53,15 +79,22 @@ rate limiting (use a better RPC) or the window being too large (lower `INDEXER_W
 The indexer resumes from its checkpoints, so a restart is always safe.
 
 **`historyComplete: false` on a treasury.** The treasury was registered, or the worker was down,
-for longer than RPC retention (about 7 days on public nodes). Events from the gap are missing from
-the read model. The contract state itself is unaffected. To recover, use an archival RPC: set
+for longer than RPC retention (about 7 days on public nodes). The current state is read from the
+contract's views instead, but the activity feed misses the gap, and `unknown_state` lists what the
+views can't tell. A failed read is tried again every hour. To recover the full history, use an archival RPC: set
 `last_indexed_ledger = <deploy ledger> - 1` and `history_complete = true`, then let the worker
 backfill.
 
 **Unknown events.** A registered treasury emitted an event name this version doesn't know. The worker
 logs a warning with the event name and transaction. Either the contract was upgraded or the
 registered contract isn't a StellarSafe treasury. The raw event is kept in `chain_events`, so nothing
-is lost: update the API, then reproject as described below.
+is lost: update the API, then reproject as described below. Treasuries indexed before the API could
+read the real contract events have all their events stored as unknown; `--all` recovers them.
+
+**State mismatch.** A proposal's indexed approvals, requirement or timelock differed from the
+contract's `get_proposal_state`. The worker logs both and repairs the read model from the views, so
+users see correct data, but the projector has a bug: compare the logged values with the treasury's
+rows in `chain_events`.
 
 **Invalid events (`decode_error` set).** The contract emitted something the decoder rejects. Fix
 the decoder (see [EVENTS.md](EVENTS.md)), deploy, then run

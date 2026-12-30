@@ -4,6 +4,7 @@ import * as m0001 from './migrations/0001_initial.js';
 import * as m0002 from './migrations/0002_email_channel.js';
 import * as m0003 from './migrations/0003_read_path_indexes.js';
 import * as m0004 from './migrations/0004_proposal_expiry_reminders.js';
+import * as m0005 from './migrations/0005_contract_read_model.js';
 
 /** Migrations are registered statically so they work identically from `tsx` and compiled `dist/`. */
 const migrations: Record<string, Migration> = {
@@ -11,6 +12,7 @@ const migrations: Record<string, Migration> = {
   '0002_email_channel': m0002,
   '0003_read_path_indexes': m0003,
   '0004_proposal_expiry_reminders': m0004,
+  '0005_contract_read_model': m0005,
 };
 
 const provider: MigrationProvider = { getMigrations: async () => migrations };

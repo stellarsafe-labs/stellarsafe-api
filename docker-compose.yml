@@ -1,8 +1,16 @@
 # Local stack: Postgres + migrations + API + worker against Stellar testnet.
-#   cp .env.example .env && docker compose up --build
-x-app: &app
+#   docker compose up --build
+# Uses the defaults in .env.example. To change any, put them in .env. Never deploy with these secrets.
+x-image: &image
+  image: stellarsafe-api:local
   build: .
-  env_file: .env
+
+x-app: &app
+  <<: *image
+  env_file:
+    - .env.example
+    - path: .env
+      required: false
   environment:
     DATABASE_URL: postgres://stellarsafe:stellarsafe@postgres:5432/stellarsafe
     REDIS_URL: redis://redis:6379
@@ -30,7 +38,7 @@ services:
     image: redis:7-alpine
 
   migrate:
-    build: .
+    <<: *image
     command: ['node', 'dist/cli/migrate.js']
     environment:
       DATABASE_URL: postgres://stellarsafe:stellarsafe@postgres:5432/stellarsafe
@@ -45,6 +53,8 @@ services:
   worker:
     <<: *app
     command: ['node', 'dist/worker.js']
+    healthcheck:
+      disable: true # the image's check asks the API, which the worker does not run
 
 volumes:
   pgdata:

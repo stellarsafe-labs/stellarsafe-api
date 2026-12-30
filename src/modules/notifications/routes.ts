@@ -1,6 +1,6 @@
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import { z } from 'zod';
-import { DOMAIN_EVENT_TYPE_VALUES } from '../../indexer/decoder.js';
+import { DOMAIN_EVENT_TYPE_VALUES, PROPOSAL_VETOABLE_EVENT } from '../../indexer/decoder.js';
 import { requireAccount } from '../../plugins/auth.js';
 import { cursorSchema, limitSchema } from '../../lib/pagination.js';
 import { errorResponses, pageSchema } from '../../lib/schemas.js';
@@ -51,7 +51,11 @@ const deliverySchema = z
   .meta({ id: 'NotificationDelivery' });
 
 /** Chain events plus events the worker generates itself. */
-const NOTIFICATION_EVENT_TYPES = [...DOMAIN_EVENT_TYPE_VALUES, PROPOSAL_EXPIRING_EVENT] as const;
+const NOTIFICATION_EVENT_TYPES = [
+  ...DOMAIN_EVENT_TYPE_VALUES,
+  PROPOSAL_VETOABLE_EVENT,
+  PROPOSAL_EXPIRING_EVENT,
+] as const;
 const eventTypes = z.array(z.enum(NOTIFICATION_EVENT_TYPES)).max(NOTIFICATION_EVENT_TYPES.length);
 const format = z.enum(['json', 'slack', 'discord']);
 const subParams = z.object({ id: z.uuid() });

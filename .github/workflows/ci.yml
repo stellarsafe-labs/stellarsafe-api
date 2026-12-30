@@ -57,6 +57,14 @@ jobs:
         with:
           context: .
           push: false
-          tags: stellarsafe-api:ci
+          load: true
+          tags: stellarsafe-api:local
           cache-from: type=gha
           cache-to: type=gha,mode=max
+      - name: The quick start works from a clean clone
+        run: |
+          docker compose up --no-build --detach --wait --wait-timeout 90
+          curl --fail --silent --show-error http://localhost:3000/health
+          test "$(docker compose ps --status running --services | sort | xargs)" = "api postgres redis worker"
+      - if: failure()
+        run: docker compose logs

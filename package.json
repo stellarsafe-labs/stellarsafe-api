@@ -20,6 +20,7 @@
     "reproject": "tsx src/cli/reproject.ts",
     "rotate-secrets": "tsx src/cli/rotate-secrets.ts",
     "rotate-secrets:prod": "node dist/cli/rotate-secrets.js",
+    "demo": "tsx --env-file-if-exists=.env src/cli/demo.ts",
     "openapi": "tsx src/cli/openapi.ts",
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",
@@ -27,6 +28,7 @@
     "format:check": "prettier --check .",
     "test": "vitest run",
     "test:watch": "vitest",
+    "test:e2e": "vitest run --config vitest.e2e.config.ts",
     "test:coverage": "vitest run --coverage",
     "check": "npm run typecheck && npm run lint && npm run format:check && npm test"
   },
@@ -38,6 +40,7 @@
     "@fastify/swagger": "^9.9.2",
     "@fastify/swagger-ui": "^6.1.2",
     "@stellar/stellar-sdk": "^17.4.0",
+    "@stellarsafe/sdk": "0.2.0",
     "close-with-grace": "^2.5.0",
     "fastify": "^5.12.7",
     "fastify-plugin": "^6.0.1",
@@ -69,6 +72,7 @@
     "tsx": "^4.23.15",
     "typescript": "~5.9",
     "typescript-eslint": "^8.72.1",
-    "vitest": "^5.0.5"
+    "vitest": "^5.0.5",
+    "yaml": "^2.9.1"
   }
 }
