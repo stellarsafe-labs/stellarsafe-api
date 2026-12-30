@@ -12,9 +12,18 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
   events: `proposalId` replaces `id`, and payment details are under `action`. Run
   `npm run reproject -- --all` after upgrading.
 - Governance proposals appear in the activity feed and webhooks, but not in the proposal endpoints yet.
+- **Breaking:** fields that only events reveal can be `null`: `addedLedger` and `addedAt` of members and
+  recipients, and `created.ledger`, `created.txHash`, `requiredApprovals` and the approval details of
+  proposals.
 
 ### Added
 
+- The read model stores member roles, asset policies, budgets and their spending, payment timelocks,
+  the whole configuration and every kind of proposal (migration `0005`).
+- Treasuries whose constructor event is no longer available, or that missed events, are read from the
+  contract's views. What the views can't tell is marked as unknown.
+- Open proposals are compared with the contract's `get_proposal_state`. Differences are repaired, logged
+  and counted as `indexer_state_mismatches_total`.
 - Event types `proposal.ready`, `proposal.pruned`, `payment.executed`, `member.updated`,
   `config.updated`, `treasury.paused`, `treasury.deposited` and `treasury.storage_migrated`.
 - Unknown events from a registered treasury log a warning and count as

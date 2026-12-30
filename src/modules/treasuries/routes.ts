@@ -43,8 +43,8 @@ const memberSchema = z
   .object({
     account: z.string(),
     role: z.string().describe('Comma-separated roles: `proposer`, `approver`, `executor`, `guardian`'),
-    addedLedger: z.number().int(),
-    addedAt: z.string(),
+    addedLedger: z.number().int().nullable(),
+    addedAt: z.string().nullable(),
   })
   .meta({ id: 'TreasuryMember' });
 
@@ -52,8 +52,8 @@ const recipientSchema = z
   .object({
     address: z.string(),
     label: z.string().nullable(),
-    addedLedger: z.number().int(),
-    addedAt: z.string(),
+    addedLedger: z.number().int().nullable(),
+    addedAt: z.string().nullable(),
   })
   .meta({ id: 'AllowlistedRecipient' });
 

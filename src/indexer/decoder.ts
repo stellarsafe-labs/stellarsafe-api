@@ -1,4 +1,5 @@
 import {
+  type AssetPolicy,
   decodeEvent as decodeContractEvent,
   EVENT_TYPES,
   type EventPayloads,
@@ -157,6 +158,9 @@ const MAX_UNIX_SECONDS = 253_402_300_799n;
 /** Counters are stored in Postgres `integer` columns. */
 const MAX_COUNTER = 0x7fffffff;
 
+const maxApprovals = (...policies: AssetPolicy[]) =>
+  Math.max(0, ...policies.flatMap((p) => p.tiers.map((t) => t.approvals)));
+
 /** Describes the first value a genuine treasury could not have emitted, if any. */
 function implausible(event: StellarSafeEvent): string | undefined {
   const time = (field: string, v: bigint) => (v > MAX_UNIX_SECONDS ? `${field} is out of range` : undefined);
@@ -164,11 +168,15 @@ function implausible(event: StellarSafeEvent): string | undefined {
   const amount = (v: bigint) => (v <= 0n ? 'amount must be positive' : undefined);
 
   switch (event.type) {
-    case 'treasury_initialized':
+    case 'treasury_initialized': {
+      const { config, members, assetPolicies } = event.data;
       return (
-        counter('config.version', event.data.config.version) ??
-        counter('config.governanceThreshold', event.data.config.governanceThreshold)
+        counter('config.version', config.version) ??
+        counter('config.governanceThreshold', config.governanceThreshold) ??
+        counter('member roles', Math.max(0, ...members.map((m) => m.roles))) ??
+        counter('tier approvals', maxApprovals(...assetPolicies.map((a) => a.policy)))
       );
+    }
     case 'proposal_created': {
       const { action, expiresAt, configVersion } = event.data;
       return (
@@ -185,9 +193,15 @@ function implausible(event: StellarSafeEvent): string | undefined {
       const { version, action } = event.data;
       return (
         counter('version', version) ??
-        (action.type === 'SetGovernanceThreshold' ? counter('threshold', action.threshold) : undefined)
+        (action.type === 'SetGovernanceThreshold' ? counter('threshold', action.threshold) : undefined) ??
+        ('roles' in action ? counter('roles', action.roles) : undefined) ??
+        (action.type === 'SetAssetPolicy'
+          ? counter('tier approvals', maxApprovals(action.policy))
+          : undefined)
       );
     }
+    case 'storage_migrated':
+      return counter('to', event.data.to);
     case 'payment_executed':
     case 'deposited':
       return amount(event.data.amount);

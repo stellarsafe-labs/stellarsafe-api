@@ -1,5 +1,6 @@
 /**
- * Captures treasury events from testnet into `testnet-events.json`:
+ * Captures treasury events from testnet into `testnet-events.json`, and what the views of the demo
+ * treasury return into `testnet-views.json`:
  *
  *   npx tsx test/fixtures/capture-testnet-events.ts
  *
@@ -8,7 +9,8 @@
  */
 import { readFile, writeFile } from 'node:fs/promises';
 import { Networks } from '@stellar/stellar-sdk';
-import { StellarChainClient } from '../../src/chain/chain-client.js';
+import { type ChainClient, StellarChainClient } from '../../src/chain/chain-client.js';
+import { readSnapshot } from '../../src/indexer/snapshot.js';
 
 const SOURCES = [
   {
@@ -64,6 +66,26 @@ async function main() {
     treasuries,
   };
   await writeFile(new URL('test/fixtures/testnet-events.json', root), `${JSON.stringify(file, null, 2)}\n`);
+  await captureViews(chain, SOURCES[0]!.contractId);
+}
+
+/** Records every view call that reading a snapshot makes. */
+async function captureViews(chain: StellarChainClient, contractId: string) {
+  const calls: { method: string; args: string[]; value: string | null }[] = [];
+  const recorder: Pick<ChainClient, 'readView'> = {
+    async readView(id, method, args = []) {
+      const view = await chain.readView(id, method, args);
+      const encoded = args.map((a) => a.toXdr('base64'));
+      if (!calls.some((c) => c.method === method && c.args.join() === encoded.join())) {
+        calls.push({ method, args: encoded, value: view && view.value.toXdr('base64') });
+      }
+      return view;
+    },
+  };
+  const { ledger } = await readSnapshot(recorder as ChainClient, contractId, { budgets: [], recipients: [] });
+  const file = { network: 'testnet', contractId, ledger, capturedAt: new Date().toISOString(), calls };
+  await writeFile(new URL('test/fixtures/testnet-views.json', root), `${JSON.stringify(file, null, 2)}\n`);
+  console.log(`${contractId}: ${calls.length} view calls at ledger ${ledger}`);
 }
 
 await main();

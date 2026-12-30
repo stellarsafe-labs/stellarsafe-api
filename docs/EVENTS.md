@@ -60,25 +60,45 @@ added by a newer contract becomes `{ "type": "Unknown", "name": … }`.
   token. Others stay in the raw log but reach neither the activity feed nor notifications.
 - **Approvals.** `proposal_approved` carries the contract's count. Approvals also stop counting with no
   event of their own: a change to a token's policy, budgets or payment timelock resets pending
-  payments in that token, and an approval only counts while its author is an approver.
+  payments in that token, every `config_updated` resets pending governance proposals, and an approval
+  only counts while its author is an approver. The indexer applies the same rules, then compares every
+  open proposal that changed with `get_proposal_state`. A difference is logged, counted in
+  `stellarsafe_indexer_state_mismatches_total` and repaired from the views.
+- **Budgets.** `payment_executed` gives the total spent in the budget's window. Removing a budget keeps
+  that counter, as the contract does.
+- **Pruned proposals** are gone from the contract but stay in the read model.
 - **Expiry** uses ledger time. The API reports `status: "expired"` for pending proposals whose
   `expires_at` has passed.
 
+### Snapshots
+
+Events are not enough when `treasury_initialized` was never indexed (the treasury is older than that
+event, or RPC no longer has it) or when some were missed. The indexer then reads the contract's views,
+stores what they returned in `treasury_snapshots`, and continues from there. The views cannot tell
+everything. What stays unknown is listed in `treasuries.unknown_state`, never guessed:
+
+| Value                 | Meaning                                                                              |
+| --------------------- | ------------------------------------------------------------------------------------ |
+| `budgets`             | No view lists budgets. Only those that proposals or events name are known            |
+| `recipients`          | No view lists the allowlist. Only recipients that proposals or events name are known |
+| `paymentTimelocks`    | The contract has no `get_payment_timelock`                                           |
+| `independentExecutor` | The contract has no `independent_executor`                                           |
+| `proposals`           | Some were pruned, or are older than the newest 500                                   |
+
+Views also don't say who executed or cancelled a proposal, or in which transaction.
+
 ### Not covered yet
 
-- Only payments are stored as proposals. Governance proposals appear in the activity feed, not in
-  `GET /treasuries/:id/proposals`.
-- Budgets, payment timelocks and independent execution are not stored.
-- `proposal_ready`, `payment_executed`, `proposal_pruned` and `storage_migrated` only reach the
-  activity feed and notifications.
-- A treasury whose `treasury_initialized` event was not indexed has no members, policies or
-  proposals here.
+- `GET /treasuries/:id/proposals` only returns payments. Governance proposals are stored, but the API
+  only shows them in the activity feed.
+- The API does not return budgets, payment timelocks, `ready_at` or `unknown_state` yet.
 
 ## Test fixtures
 
 `test/fixtures/testnet-events.json` holds the XDR of real testnet events with their transaction
 hashes. `test/fixtures/capture-testnet-events.ts` captured them, and refuses a contract that doesn't
-run the pinned Wasm. Testnet has no `proposal_pruned` or `storage_migrated` to capture (pruning needs a
+run the pinned Wasm. It also saves what the demo treasury's views return, in `testnet-views.json`.
+Tests check that events and views lead to the same state. Testnet has no `proposal_pruned` or `storage_migrated` to capture (pruning needs a
 proposal closed for 30 days, and migrating needs an upgrade), so tests encode those two from the
 contract's definitions.
 

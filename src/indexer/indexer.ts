@@ -5,6 +5,8 @@ import type { Logger } from '../lib/logger.js';
 import { indexerErrors, indexerEvents, indexerLag } from '../lib/metrics.js';
 import { decodeEvent, type RawContractEvent } from './decoder.js';
 import { projectEvent } from './projector.js';
+import { Reconciler } from './reconciler.js';
+import type { Tx } from './state.js';
 
 /** Advisory lock id serialising event application across indexer replicas. */
 const INDEXER_LOCK_ID = 0x5354_4c53; // "STLS"
@@ -38,13 +40,23 @@ export class Indexer {
   private running = false;
   private stopped = true;
   private consecutiveFailures = 0;
+  private readonly reconciler: Reconciler;
 
   constructor(
     private readonly db: DB,
     private readonly chain: ChainClient,
     private readonly log: Logger,
     private readonly opts: IndexerOptions,
-  ) {}
+  ) {
+    this.reconciler = new Reconciler(db, chain, log, {
+      lock: (tx) => this.lock(tx),
+      advance: async (id, checkpoint, ledger) => {
+        if ((await chain.getLedgerBounds()).latestLedger < ledger) return false;
+        const events = await chain.getContractEvents([id], checkpoint + 1, ledger);
+        return (await this.apply([id], checkpoint, ledger, events)) !== null;
+      },
+    });
+  }
 
   start(): void {
     if (!this.stopped) return;
@@ -112,7 +124,14 @@ export class Indexer {
       const start = checkpoint + 1;
       const end = Math.min(checkpoint + this.opts.windowLedgers, latestLedger);
       const events = await this.chain.getContractEvents(ids, start, end);
-      eventsIngested += await this.apply(ids, checkpoint, end, events);
+      eventsIngested += (await this.apply(ids, checkpoint, end, events)) ?? 0;
+    }
+
+    try {
+      await this.reconciler.run(latestLedger);
+    } catch (err) {
+      indexerErrors.inc();
+      this.log.error({ err }, 'could not compare the index with the chain; indexing continues');
     }
 
     const behind = await this.db
@@ -129,7 +148,12 @@ export class Indexer {
   private async skipExpiredHistory(oldestLedger: number): Promise<void> {
     const skipped = await this.db
       .updateTable('treasuries')
-      .set({ last_indexed_ledger: oldestLedger - 1, history_complete: false, updated_at: new Date() })
+      .set({
+        last_indexed_ledger: oldestLedger - 1,
+        history_complete: false,
+        resync_reason: 'gap',
+        updated_at: new Date(),
+      })
       .where('last_indexed_ledger', '<', oldestLedger - 1)
       .returning(['contract_id', 'last_indexed_ledger'])
       .execute();
@@ -141,12 +165,17 @@ export class Indexer {
     }
   }
 
+  private async lock(tx: Tx): Promise<boolean> {
+    const lock = await sql<{
+      locked: boolean;
+    }>`SELECT pg_try_advisory_xact_lock(${INDEXER_LOCK_ID}) AS locked`.execute(tx);
+    return lock.rows[0]?.locked ?? false;
+  }
+
+  /** Returns the number of new events, or null if another replica was already past `checkpoint`. */
   private async apply(ids: string[], checkpoint: number, end: number, events: RawContractEvent[]) {
     return this.db.transaction().execute(async (tx) => {
-      const lock = await sql<{
-        locked: boolean;
-      }>`SELECT pg_try_advisory_xact_lock(${INDEXER_LOCK_ID}) AS locked`.execute(tx);
-      if (!lock.rows[0]?.locked) return 0;
+      if (!(await this.lock(tx))) return null;
 
       // Compare-and-set: only treasuries still at `checkpoint` are advanced and applied.
       const claimed = await tx
@@ -156,6 +185,7 @@ export class Indexer {
         .where('last_indexed_ledger', '=', checkpoint)
         .returning('contract_id')
         .execute();
+      if (claimed.length === 0) return null;
       const owned = new Set(claimed.map((c) => c.contract_id));
 
       let ingested = 0;

@@ -1,7 +1,20 @@
-import { roleNames } from '@stellarsafe/sdk';
-import type { Transaction } from 'kysely';
-import type { Database } from '../db/schema.js';
 import { domainEventType, type DecodedAction, type DecodedBody } from './decoder.js';
+import {
+  type ContractConfig,
+  fromUnix,
+  loadConfig,
+  type Origin,
+  recountApprovals,
+  refreshRequiredApprovals,
+  saveConfig,
+  saveMember,
+  setAssetPolicy,
+  setBudget,
+  setBudgetUsage,
+  setPaymentTimelock,
+  setRecipient,
+  type Tx,
+} from './state.js';
 
 export interface EventContext {
   eventId: string;
@@ -18,13 +31,6 @@ export interface ProjectionOutcome {
   /** True when the event must not reach the activity feed or notifications (e.g. a fake deposit). */
   untrusted?: boolean;
 }
-
-type InitialState = Extract<DecodedBody, { name: 'treasury_initialized' }>['data'];
-
-/** Shape of `treasuries.policy`: the contract's `Config` plus the rules of every payable token. */
-export type StoredPolicy = InitialState['config'] & Pick<InitialState, 'assetPolicies'>;
-
-type Tx = Transaction<Database>;
 
 /**
  * Applies one decoded contract event to the read model. Must run inside the same transaction
@@ -101,19 +107,9 @@ function actorOf(event: DecodedBody): string | null {
   }
 }
 
-async function proposalExists(tx: Tx, contractId: string, id: string): Promise<boolean> {
-  const row = await tx
-    .selectFrom('proposals')
-    .select('proposal_id')
-    .where('contract_id', '=', contractId)
-    .where('proposal_id', '=', id)
-    .executeTakeFirst();
-  return row !== undefined;
-}
-
 const missingProposal = (id: string): ProjectionOutcome => ({
   applied: false,
-  warning: `proposal ${id} is not indexed (not a payment, or created before the indexed history window)`,
+  warning: `proposal ${id} is not indexed (created before the indexed history window)`,
 });
 
 const unknownVariant = (action: DecodedAction): ProjectionOutcome =>
@@ -121,118 +117,122 @@ const unknownVariant = (action: DecodedAction): ProjectionOutcome =>
     ? { applied: false, warning: `unknown action "${action.name}" (newer contract version?)` }
     : { applied: true };
 
-async function storedPolicy(tx: Tx, contractId: string): Promise<StoredPolicy | null> {
-  const row = await tx
-    .selectFrom('treasuries')
-    .select('policy')
-    .where('contract_id', '=', contractId)
-    .executeTakeFirst();
-  return (row?.policy as StoredPolicy | null | undefined) ?? null;
-}
-
-async function savePolicy(tx: Tx, contractId: string, policy: StoredPolicy): Promise<void> {
-  await tx
-    .updateTable('treasuries')
-    .set({
-      policy: JSON.stringify(policy),
-      policy_version: policy.version,
-      threshold: policy.governanceThreshold,
-      updated_at: new Date(),
-    })
-    .where('contract_id', '=', contractId)
-    .execute();
-}
-
-/** Approvals a payment needs: those of the highest tier it reaches. Null if the token has no policy. */
-function requiredApprovals(policy: StoredPolicy | null, token: string, amount: string): number | null {
-  const tiers = policy?.assetPolicies.find((a) => a.token === token)?.policy.tiers;
-  return tiers?.findLast((t) => BigInt(t.minAmount) <= BigInt(amount))?.approvals ?? null;
-}
+const noConfig: ProjectionOutcome = { applied: false, warning: 'treasury configuration is not indexed' };
 
 async function applyState(tx: Tx, ctx: EventContext, event: DecodedBody): Promise<ProjectionOutcome> {
   const { contractId: cid, ledger, occurredAt } = ctx;
+  const origin: Origin = { contractId: cid, ledger, at: occurredAt };
 
   switch (event.name) {
     case 'treasury_initialized': {
-      const { config, members, assetPolicies, allowlist } = event.data;
+      const { config, members, assetPolicies, budgets, allowlist } = event.data;
       await tx
         .updateTable('treasuries')
-        .set({ status: 'active', initialized_ledger: ledger, initialized_at: occurredAt })
+        .set({
+          status: 'active',
+          initialized_ledger: ledger,
+          initialized_at: occurredAt,
+          // Starts off; the event leaves it out for that reason.
+          independent_executor: false,
+        })
         .where('contract_id', '=', cid)
         .execute();
-      await savePolicy(tx, cid, { ...config, assetPolicies });
-      for (const m of members) await upsertMember(tx, ctx, m.address, m.roles);
-      for (const recipient of allowlist) await allowRecipient(tx, ctx, recipient);
+      await saveConfig(tx, cid, config);
+      for (const m of members) await saveMember(tx, origin, m.address, m.roles);
+      for (const a of assetPolicies) await setAssetPolicy(tx, origin, a.token, a.policy);
+      // In order: if a pair is repeated, the last entry wins.
+      for (const b of budgets) await setBudget(tx, origin, b.department, b.token, b.budget);
+      for (const recipient of allowlist) await setRecipient(tx, origin, recipient, true);
       return { applied: true };
     }
 
     case 'config_updated':
-      return applyGovernance(tx, ctx, event.data.version, event.data.action);
+      // As in the contract, the proposal is closed before its action changes any rules, so it keeps
+      // the approvals it was executed with. proposal_executed follows with the executor.
+      await updateProposal(tx, origin, event.data.proposalId, {
+        status: 'executed',
+        executed_at: occurredAt,
+        executed_tx: ctx.txHash,
+      });
+      return applyGovernance(tx, origin, event.data);
 
     case 'paused': {
-      const policy = await storedPolicy(tx, cid);
-      if (!policy) return { applied: false, warning: 'treasury configuration is not indexed' };
-      await savePolicy(tx, cid, { ...policy, paused: true });
+      const config = await loadConfig(tx, cid);
+      if (!config) return noConfig;
+      await saveConfig(tx, cid, { ...config, paused: true });
       return { applied: true };
     }
 
     case 'deposited': {
       // Any contract can call itself a token, so only trust tokens the treasury has a policy for.
-      const policy = await storedPolicy(tx, cid);
       const { token } = event.data;
-      if (policy?.assetPolicies.some((a) => a.token === token)) return { applied: true };
+      const policy = await tx
+        .selectFrom('treasury_asset_policies')
+        .select('token')
+        .where('contract_id', '=', cid)
+        .where('token', '=', token)
+        .executeTakeFirst();
+      if (policy) return { applied: true };
       return { applied: false, untrusted: true, warning: `deposit of unrecognised token ${token}` };
     }
 
     case 'proposal_created': {
       const d = event.data;
-      if (d.action.type !== 'Payment') return unknownVariant(d.action);
-      const { to, token, amount, department } = d.action;
-      const required = requiredApprovals(await storedPolicy(tx, cid), token, amount);
-      if (required === null) {
-        return { applied: false, warning: `asset policy of ${token} is not indexed` };
-      }
+      const payment = d.action.type === 'Payment' ? d.action : null;
       await tx
         .insertInto('proposals')
         .values({
           contract_id: cid,
           proposal_id: d.proposalId,
           proposer: d.proposer,
-          recipient: to,
-          token,
-          amount,
-          department: String(department),
+          action_type: d.action.type,
+          action: JSON.stringify(d.action),
+          recipient: payment?.to ?? null,
+          token: payment?.token ?? null,
+          amount: payment?.amount ?? null,
+          department: payment ? String(payment.department) : null,
           metadata_hash: d.metadataHash,
           policy_version: d.configVersion,
-          required_approvals: required,
           status: 'pending',
-          expires_at: new Date(Number(d.expiresAt) * 1000),
+          expires_at: fromUnix(d.expiresAt),
           created_ledger: ledger,
           created_at: occurredAt,
           created_tx: ctx.txHash,
           updated_ledger: ledger,
         })
-        .onConflict((oc) => oc.columns(['contract_id', 'proposal_id']).doNothing())
+        .onConflict((oc) =>
+          // Already read from a view, which has no transaction details.
+          oc
+            .columns(['contract_id', 'proposal_id'])
+            .doUpdateSet({ created_ledger: ledger, created_at: occurredAt, created_tx: ctx.txHash }),
+        )
         .execute();
-      return { applied: true };
+      await refreshRequiredApprovals(tx, cid);
+      return unknownVariant(d.action);
     }
 
     case 'proposal_approved': {
       const d = event.data;
-      if (!(await proposalExists(tx, cid, d.proposalId))) return missingProposal(d.proposalId);
-      const approval = { ledger, tx_hash: ctx.txHash, approved_at: occurredAt };
+      const updated = await updateProposal(tx, origin, d.proposalId, { approvals_count: d.approvals });
+      if (!updated) return missingProposal(d.proposalId);
+      const approval = { stale: false, ledger, tx_hash: ctx.txHash, approved_at: occurredAt };
       await tx
         .insertInto('proposal_approvals')
         .values({ contract_id: cid, proposal_id: d.proposalId, approver: d.approver, ...approval })
         .onConflict((oc) => oc.columns(['contract_id', 'proposal_id', 'approver']).doUpdateSet(approval))
         .execute();
-      await setApprovals(tx, cid, d.proposalId, d.approvals, ledger);
       return { applied: true };
+    }
+
+    case 'proposal_ready': {
+      const { proposalId, readyAt } = event.data;
+      const updated = await updateProposal(tx, origin, proposalId, { ready_at: fromUnix(readyAt) });
+      return updated ? { applied: true } : missingProposal(proposalId);
     }
 
     case 'approval_revoked': {
       const d = event.data;
-      if (!(await proposalExists(tx, cid, d.proposalId))) return missingProposal(d.proposalId);
+      if (!(await updateProposal(tx, origin, d.proposalId, {}))) return missingProposal(d.proposalId);
       await tx
         .deleteFrom('proposal_approvals')
         .where('contract_id', '=', cid)
@@ -240,68 +240,107 @@ async function applyState(tx: Tx, ctx: EventContext, event: DecodedBody): Promis
         .where('approver', '=', d.approver)
         .execute();
       // Unlike proposal_approved, this event carries no count.
-      await recountApprovals(tx, cid, ledger, d.proposalId);
+      await recountApprovals(tx, cid, ledger);
+      // Dropping below the requirement stops the timelock.
+      await tx
+        .updateTable('proposals')
+        .set({ ready_at: null })
+        .where('contract_id', '=', cid)
+        .where('proposal_id', '=', d.proposalId)
+        .where((eb) =>
+          eb.or([
+            eb('required_approvals', 'is', null),
+            eb('approvals_count', '<', eb.ref('required_approvals')),
+          ]),
+        )
+        .execute();
       return { applied: true };
     }
 
     case 'proposal_executed': {
-      const d = event.data;
-      if (!(await proposalExists(tx, cid, d.proposalId))) return missingProposal(d.proposalId);
-      await tx
-        .updateTable('proposals')
-        .set({
-          status: 'executed',
-          executed_by: d.executor,
-          executed_at: occurredAt,
-          executed_tx: ctx.txHash,
-          updated_ledger: ledger,
-        })
-        .where('contract_id', '=', cid)
-        .where('proposal_id', '=', d.proposalId)
-        .execute();
-      return { applied: true };
+      const { proposalId, executor } = event.data;
+      const updated = await updateProposal(tx, origin, proposalId, {
+        status: 'executed',
+        executed_by: executor,
+        executed_at: occurredAt,
+        executed_tx: ctx.txHash,
+      });
+      return updated ? { applied: true } : missingProposal(proposalId);
     }
 
     case 'proposal_cancelled': {
-      const d = event.data;
-      if (!(await proposalExists(tx, cid, d.proposalId))) return missingProposal(d.proposalId);
-      await tx
-        .updateTable('proposals')
-        .set({
-          status: 'cancelled',
-          cancelled_by: d.by,
-          cancelled_at: occurredAt,
-          cancelled_tx: ctx.txHash,
-          updated_ledger: ledger,
-        })
-        .where('contract_id', '=', cid)
-        .where('proposal_id', '=', d.proposalId)
-        .execute();
+      const { proposalId, by } = event.data;
+      const updated = await updateProposal(tx, origin, proposalId, {
+        status: 'cancelled',
+        cancelled_by: by,
+        cancelled_at: occurredAt,
+        cancelled_tx: ctx.txHash,
+      });
+      return updated ? { applied: true } : missingProposal(proposalId);
+    }
+
+    case 'payment_executed': {
+      const { department, token, window, windowSpent } = event.data;
+      await setBudgetUsage(tx, origin, department, token, { window, spent: windowSpent });
       return { applied: true };
     }
 
-    // Recorded in the activity feed only; the read model has no columns for these yet.
-    case 'proposal_ready':
-    case 'payment_executed':
-    case 'proposal_pruned':
+    case 'proposal_pruned': {
+      // The contract deleted its copy; keep ours.
+      const { proposalId } = event.data;
+      const updated = await updateProposal(tx, origin, proposalId, { pruned_ledger: ledger });
+      return updated ? { applied: true } : missingProposal(proposalId);
+    }
+
     case 'storage_migrated':
+      await tx
+        .updateTable('treasuries')
+        .set({ storage_version: event.data.to })
+        .where('contract_id', '=', cid)
+        .execute();
       return { applied: true };
   }
+}
+
+/** Returns false if the proposal is not indexed. */
+async function updateProposal(
+  tx: Tx,
+  o: Origin,
+  proposalId: string,
+  values: Partial<{
+    approvals_count: number;
+    ready_at: Date;
+    pruned_ledger: number;
+    status: 'executed' | 'cancelled';
+    executed_by: string;
+    executed_at: Date;
+    executed_tx: string;
+    cancelled_by: string;
+    cancelled_at: Date;
+    cancelled_tx: string;
+  }>,
+): Promise<boolean> {
+  const row = await tx
+    .updateTable('proposals')
+    .set({ ...values, updated_ledger: o.ledger })
+    .where('contract_id', '=', o.contractId)
+    .where('proposal_id', '=', proposalId)
+    .returning('proposal_id')
+    .executeTakeFirst();
+  return row !== undefined;
 }
 
 /** Applies an executed governance action. `version` is the new `Config.version`. */
 async function applyGovernance(
   tx: Tx,
-  ctx: EventContext,
-  version: number,
-  action: DecodedAction,
+  o: Origin,
+  { version, action }: Extract<DecodedBody, { name: 'config_updated' }>['data'],
 ): Promise<ProjectionOutcome> {
-  const cid = ctx.contractId;
+  const cid = o.contractId;
   switch (action.type) {
     case 'AddMember':
     case 'UpdateMember':
-      await upsertMember(tx, ctx, action.member, action.roles);
-      await recountApprovals(tx, cid, ctx.ledger);
+      await saveMember(tx, o, action.member, action.roles);
       break;
     case 'RemoveMember':
       await tx
@@ -309,143 +348,93 @@ async function applyGovernance(
         .where('contract_id', '=', cid)
         .where('account', '=', action.member)
         .execute();
-      await recountApprovals(tx, cid, ctx.ledger);
       break;
     case 'SetRecipientAllowed':
-      if (action.allowed) await allowRecipient(tx, ctx, action.recipient);
-      else {
-        await tx
-          .deleteFrom('treasury_recipients')
-          .where('contract_id', '=', cid)
-          .where('address', '=', action.recipient)
-          .execute();
-      }
+      await setRecipient(tx, o, action.recipient, action.allowed);
+      break;
+    case 'SetAssetPolicy':
+      await setAssetPolicy(tx, o, action.token, action.policy);
+      break;
+    case 'RemoveAssetPolicy':
+      await setAssetPolicy(tx, o, action.token, null);
+      break;
+    case 'SetBudget':
+      await setBudget(tx, o, action.department, action.token, action.budget);
+      break;
+    case 'RemoveBudget':
+      await setBudget(tx, o, action.department, action.token, null);
+      break;
+    case 'SetPaymentTimelock':
+      await setPaymentTimelock(tx, o, action.token, action.timelock);
+      break;
+    case 'RemovePaymentTimelock':
+      await setPaymentTimelock(tx, o, action.token, null);
+      break;
+    case 'SetIndependentExecutor':
+      await tx
+        .updateTable('treasuries')
+        .set({ independent_executor: action.enabled })
+        .where('contract_id', '=', cid)
+        .execute();
       break;
   }
 
-  // Every action that names a token changes that token's rules, which resets the approvals on its
-  // pending payments and no others. Payments in other tokens stay current under the new version.
-  const token = 'token' in action ? action.token : null;
-  const pending = tx.updateTable('proposals').where('contract_id', '=', cid).where('status', '=', 'pending');
-  await pending
-    .set({ policy_version: version })
-    .where('policy_version', '=', version - 1)
-    .$if(token !== null, (q) => q.where('token', '!=', token!))
-    .execute();
-  if (token !== null) {
-    await pending
-      .set({ approvals_count: 0, updated_ledger: ctx.ledger })
-      .where('token', '=', token)
-      .execute();
-    await tx
-      .deleteFrom('proposal_approvals')
-      .where('contract_id', '=', cid)
-      .where('proposal_id', 'in', (eb) =>
-        eb
-          .selectFrom('proposals')
-          .select('proposal_id')
-          .where('contract_id', '=', cid)
-          .where('status', '=', 'pending')
-          .where('token', '=', token),
-      )
-      .execute();
-  }
+  const config = await loadConfig(tx, cid);
+  if (config) await saveConfig(tx, cid, { ...updateConfig(config, action), version });
 
-  const policy = await storedPolicy(tx, cid);
-  if (!policy) return { applied: false, warning: 'treasury configuration is not indexed' };
-  await savePolicy(tx, cid, { ...updatePolicy(policy, action), version });
-  return unknownVariant(action);
-}
-
-function updatePolicy(policy: StoredPolicy, action: DecodedAction): StoredPolicy {
-  switch (action.type) {
-    case 'SetGovernanceThreshold':
-      return { ...policy, governanceThreshold: action.threshold };
-    case 'SetGovernanceDelay':
-      return { ...policy, governanceDelay: action.seconds };
-    case 'SetMaxProposalTtl':
-      return { ...policy, maxProposalTtl: action.seconds };
-    case 'SetAllowlistEnabled':
-      return { ...policy, allowlistEnabled: action.enabled };
-    case 'Unpause':
-      return { ...policy, paused: false };
-    case 'SetAssetPolicy': {
-      const entry = { token: action.token, policy: action.policy };
-      const known = policy.assetPolicies.some((a) => a.token === action.token);
-      return {
-        ...policy,
-        assetPolicies: known
-          ? policy.assetPolicies.map((a) => (a.token === action.token ? entry : a))
-          : [...policy.assetPolicies, entry],
-      };
-    }
-    case 'RemoveAssetPolicy':
-      return { ...policy, assetPolicies: policy.assetPolicies.filter((a) => a.token !== action.token) };
-    default:
-      return policy;
-  }
-}
-
-/** Stores the role bitmask as names, e.g. `proposer,approver`. */
-async function upsertMember(tx: Tx, ctx: EventContext, account: string, roles: number): Promise<void> {
-  const role = roleNames(roles).join(',').toLowerCase();
+  // Every action that names a token changes that token's rules.
+  await resetApprovals(tx, o, 'token' in action ? action.token : null);
+  await refreshRequiredApprovals(tx, cid);
+  await recountApprovals(tx, cid, o.ledger);
+  // Any rule can change what counts, so have the reconciler compare every open proposal with the chain.
   await tx
-    .insertInto('treasury_members')
-    .values({
-      contract_id: ctx.contractId,
-      account,
-      role,
-      added_ledger: ctx.ledger,
-      added_at: ctx.occurredAt,
-    })
-    .onConflict((oc) => oc.columns(['contract_id', 'account']).doUpdateSet({ role }))
+    .updateTable('proposals')
+    .set({ updated_ledger: o.ledger })
+    .where('contract_id', '=', cid)
+    .where('status', '=', 'pending')
     .execute();
-}
-
-async function allowRecipient(tx: Tx, ctx: EventContext, address: string): Promise<void> {
-  await tx
-    .insertInto('treasury_recipients')
-    .values({
-      contract_id: ctx.contractId,
-      address,
-      label: null,
-      added_ledger: ctx.ledger,
-      added_at: ctx.occurredAt,
-    })
-    .onConflict((oc) => oc.columns(['contract_id', 'address']).doNothing())
-    .execute();
+  return config ? unknownVariant(action) : noConfig;
 }
 
 /**
- * Recounts approvals on pending proposals the way the contract does: only those of current approvers
- * count, so losing the role drops an approval and regaining it brings the approval back.
+ * Every governance action resets the approvals (and timelocks) of all pending governance proposals. One
+ * that changes a token's rules also resets those of the payments in that token.
  */
-async function recountApprovals(tx: Tx, cid: string, ledger: number, proposalId?: string): Promise<void> {
+async function resetApprovals(tx: Tx, o: Origin, token: string | null): Promise<void> {
+  const reset = await tx
+    .updateTable('proposals')
+    .set({ approvals_count: 0, ready_at: null, approvals_reset_ledger: o.ledger, updated_ledger: o.ledger })
+    .where('contract_id', '=', o.contractId)
+    .where('status', '=', 'pending')
+    .where((eb) => eb.or([eb('action_type', '!=', 'Payment'), ...(token ? [eb('token', '=', token)] : [])]))
+    .returning('proposal_id')
+    .execute();
+  if (reset.length === 0) return;
   await tx
-    .updateTable('proposals as p')
-    .set((eb) => ({
-      approvals_count: eb
-        .selectFrom('proposal_approvals as a')
-        .innerJoin('treasury_members as m', (j) =>
-          j.onRef('m.contract_id', '=', 'a.contract_id').onRef('m.account', '=', 'a.approver'),
-        )
-        .select((s) => s.cast<number>(s.fn.countAll(), 'integer').as('n'))
-        .whereRef('a.contract_id', '=', 'p.contract_id')
-        .whereRef('a.proposal_id', '=', 'p.proposal_id')
-        .where('m.role', 'like', '%approver%'),
-      updated_ledger: ledger,
-    }))
-    .where('p.contract_id', '=', cid)
-    .where('p.status', '=', 'pending')
-    .$if(proposalId !== undefined, (q) => q.where('p.proposal_id', '=', proposalId!))
+    .updateTable('proposal_approvals')
+    .set({ stale: true })
+    .where('contract_id', '=', o.contractId)
+    .where(
+      'proposal_id',
+      'in',
+      reset.map((p) => p.proposal_id),
+    )
     .execute();
 }
 
-async function setApprovals(tx: Tx, cid: string, id: string, count: number, ledger: number): Promise<void> {
-  await tx
-    .updateTable('proposals')
-    .set({ approvals_count: count, updated_ledger: ledger })
-    .where('contract_id', '=', cid)
-    .where('proposal_id', '=', id)
-    .execute();
+function updateConfig(config: ContractConfig, action: DecodedAction): ContractConfig {
+  switch (action.type) {
+    case 'SetGovernanceThreshold':
+      return { ...config, governanceThreshold: action.threshold };
+    case 'SetGovernanceDelay':
+      return { ...config, governanceDelay: action.seconds };
+    case 'SetMaxProposalTtl':
+      return { ...config, maxProposalTtl: action.seconds };
+    case 'SetAllowlistEnabled':
+      return { ...config, allowlistEnabled: action.enabled };
+    case 'Unpause':
+      return { ...config, paused: false };
+    default:
+      return config;
+  }
 }

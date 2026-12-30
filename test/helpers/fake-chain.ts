@@ -1,3 +1,4 @@
+import type { xdr } from '@stellar/stellar-sdk';
 import type { ChainClient } from '../../src/chain/chain-client.js';
 import type { RawContractEvent } from '../../src/indexer/decoder.js';
 
@@ -8,6 +9,9 @@ export class FakeChain implements ChainClient {
   events: RawContractEvent[] = [];
   wasmHashes = new Map<string, string>();
   balances = new Map<string, string>();
+  /** View results by contract, method and base64 XDR arguments; see `viewKey`. Missing ones fail. */
+  views = new Map<string, { value: xdr.ScVal; ledger?: number }>();
+  viewCalls: string[] = [];
   calls: { start: number; end: number; ids: string[] }[] = [];
   failNext = 0;
   boundsCalls = 0;
@@ -37,4 +41,14 @@ export class FakeChain implements ChainClient {
     this.balanceCalls++;
     return this.balances.get(`${token}:${holder}`) ?? null;
   }
+
+  async readView(contractId: string, method: string, args: xdr.ScVal[] = []) {
+    const key = viewKey(contractId, method, args);
+    this.viewCalls.push(key);
+    const view = this.views.get(key);
+    return view ? { value: view.value, ledger: view.ledger ?? this.latestLedger } : null;
+  }
 }
+
+export const viewKey = (contractId: string, method: string, args: xdr.ScVal[] = []) =>
+  [contractId, method, ...args.map((a) => a.toXdr('base64'))].join(' ');
