@@ -112,10 +112,12 @@ npm test               # unit + integration (starts Postgres in Docker via Testc
 npm run test:coverage
 npm run check          # typecheck + lint + format + tests
 npm run openapi        # regenerate openapi.json
+npm run test:e2e       # compares the API with the shared treasury on live testnet
 ```
 
 Integration tests use a real Postgres and a fake chain (`test/helpers/fake-chain.ts`). Set
-`TEST_DATABASE_URL` to use an existing server instead of Docker, as CI does.
+`TEST_DATABASE_URL` to use an existing server instead of Docker, as CI does. The end-to-end test needs the
+network, so it runs on a daily schedule rather than on pull requests.
 
 ## Documentation
 

@@ -4,7 +4,7 @@ export default defineConfig({
   test: {
     environment: 'node',
     globalSetup: ['./test/helpers/global-setup.ts'],
-    include: ['test/**/*.test.ts'],
+    include: ['test/{unit,integration}/**/*.test.ts'],
     // Integration tests share one Postgres container; each file uses its own database.
     fileParallelism: true,
     testTimeout: 30_000,
