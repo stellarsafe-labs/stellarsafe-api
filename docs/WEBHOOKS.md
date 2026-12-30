@@ -16,14 +16,12 @@ Authorization: Bearer <access token>
 
 The response contains `secret` (`whsec_…`). **It is only shown here and on rotate.** Store it securely.
 
-Event types: `treasury.initialized`, `member.added`, `member.removed`, `policy.updated`,
-`recipient.added`, `recipient.removed`, `proposal.created`, `proposal.approved`,
-`proposal.approval_revoked`, `proposal.executed`, `proposal.cancelled`, `proposal.expiring`. The test
-endpoint sends `ping`.
+Event types: every API type listed in [EVENTS.md](EVENTS.md#events), plus `proposal.expiring`. The
+test endpoint sends `ping`.
 
 ### `proposal.expiring`
 
-Unlike the others, this event comes from the worker, not the chain. Every
+Unlike the others, this event comes from the worker, not the chain, and is only sent for payments. Every
 `PROPOSAL_EXPIRY_REMINDER_INTERVAL_MS` (default 5 min) the worker looks for pending proposals that
 expire within `PROPOSAL_EXPIRY_REMINDER_HOURS` (default 24, `0` turns reminders off). It sends **one
 reminder per proposal**, even across restarts, several workers and reprojection. Executed,
@@ -65,7 +63,8 @@ X-StellarSafe-Signature: t=1767225600,v1=5d41402abc4b2a76b9719d911017c592…
 
 { "id": "6f1c…", "type": "proposal.created", "createdAt": "…",
   "payload": { "type": "proposal.created", "treasuryId": "C…", "eventId": "…", "ledger": 123,
-               "txHash": "…", "occurredAt": "…", "data": { "id": "7", "amount": "5000000000", … } } }
+               "txHash": "…", "occurredAt": "…", "data": { "proposalId": "7", "proposer": "G…",
+                 "action": { "type": "Payment", "amount": "5000000000", … }, … } } }
 ```
 
 ## Verifying signatures

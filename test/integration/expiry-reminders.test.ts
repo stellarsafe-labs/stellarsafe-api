@@ -90,14 +90,14 @@ async function setup(expiresInHours: number[]) {
   });
   const f = new EventFactory(id, 10);
   t.chain.latestLedger = 100;
-  t.chain.events.push(f.init([member.account], 1));
+  t.chain.events.push(f.init([member.account], 2));
   expiresInHours.forEach((h, i) =>
     t.chain.events.push(
       f.proposed({
         id: i + 1,
         proposer: member.account,
         recipient: randomAccount(),
-        token: randomContractId(),
+        token: id,
         amount: 5_000_000_000n,
         expiresAt: nowSec() + Math.round(h * HOUR),
       }),

@@ -204,16 +204,30 @@ describe('notification formats', () => {
     type: 'proposal.created',
     treasuryId: 'CABCDEFGHIJKLMNOP',
     data: {
-      id: '7',
-      amount: '500',
-      token: 'CTOKEN1234567890',
-      recipient: 'GRECIPIENT123456',
-      required_approvals: 2,
+      proposalId: '7',
+      action: {
+        type: 'Payment',
+        amount: '500',
+        token: 'CTOKEN1234567890',
+        to: 'GRECIPIENT123456',
+        department: 1,
+      },
     },
   };
 
   it('summarises events for chat', () => {
-    expect(summarize(payload)).toContain('New payment proposal #7');
+    expect(summarize(payload)).toBe(
+      'New proposal #7 in treasury CABC…MNOP: pay 500 of CTOK…7890 to GREC…3456 (department 1)',
+    );
+    const governance = { ...payload, data: { proposalId: '8', action: { type: 'Unpause' } } };
+    expect(summarize(governance)).toContain('#8 in treasury CABC…MNOP: Unpause');
+    expect(
+      summarize({
+        type: 'proposal.ready',
+        treasuryId: 'C',
+        data: { proposalId: '8', readyAt: '1798500000' },
+      }),
+    ).toContain('can execute from 2026-12-28T23:20:00.000Z');
     expect(summarize({ type: 'ping', treasuryId: 'C' })).toContain('test');
     expect(summarize({ type: 'something.else', treasuryId: 'C' })).toContain('something.else');
   });

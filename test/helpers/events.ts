@@ -1,5 +1,14 @@
 import { randomBytes } from 'node:crypto';
 import { Address, Keypair, nativeToScVal, StrKey, xdr } from '@stellar/stellar-sdk';
+import {
+  type Action,
+  ALL_ROLES,
+  encodeAction,
+  encodeAssetPolicy,
+  encodeConfig,
+  encodeMembers,
+  type RoleMask,
+} from '@stellarsafe/sdk';
 import type { RawContractEvent } from '../../src/indexer/decoder.js';
 
 export const randomContractId = () => StrKey.encodeContract(randomBytes(32));
@@ -15,7 +24,6 @@ export const sv = {
   str: (s: string) => xdr.ScVal.scvString(s),
   addr: (a: string) => new Address(a).toScVal(),
   bytes: (hex: string) => xdr.ScVal.scvBytes(Buffer.from(hex, 'hex')),
-  none: () => xdr.ScVal.scvVoid(),
   vec: (items: xdr.ScVal[]) => xdr.ScVal.scvVec(items),
   map: (fields: Record<string, xdr.ScVal>) =>
     xdr.ScVal.scvMap(
@@ -25,120 +33,158 @@ export const sv = {
     ),
 };
 
-export const policy = (version: number, threshold: number, extra: Record<string, xdr.ScVal> = {}) =>
-  sv.map({ version: sv.u32(version), threshold: sv.u32(threshold), ...extra });
-
 /** Event ids are globally unique on Stellar (TOID-based), so the counter is shared by all factories. */
 let globalSeq = 0;
 
-/** Builds events for one contract with increasing, RPC-style ids. */
+/**
+ * Builds events for one contract with increasing, RPC-style ids. `test/unit/decoder.test.ts` checks
+ * that they have the same topics and fields as events captured from testnet.
+ */
 export class EventFactory {
   constructor(
     readonly contractId: string,
     public ledger = 100,
   ) {}
 
-  event(
-    name: string,
-    body: Record<string, xdr.ScVal>,
-    opts: { ledger?: number; extraTopics?: xdr.ScVal[] } = {},
-  ) {
-    const ledger = opts.ledger ?? this.ledger;
+  /** `topics` follow the event name. Fields that are `undefined` (`None`) are left out, as on-chain. */
+  event(name: string, topics: xdr.ScVal[], fields: Record<string, xdr.ScVal | undefined> = {}) {
     globalSeq++;
+    const present = Object.entries(fields).filter((f): f is [string, xdr.ScVal] => f[1] !== undefined);
     const e: RawContractEvent = {
-      id: `${String(ledger).padStart(19, '0')}-${String(globalSeq).padStart(10, '0')}`,
+      id: `${String(this.ledger).padStart(19, '0')}-${String(globalSeq).padStart(10, '0')}`,
       contractId: this.contractId,
-      ledger,
-      ledgerClosedAt: new Date(Date.UTC(2026, 0, 1) + ledger * 5000).toISOString(),
+      ledger: this.ledger,
+      ledgerClosedAt: new Date(Date.UTC(2026, 0, 1) + this.ledger * 5000).toISOString(),
       txHash: randomBytes(32).toString('hex'),
-      topic: [sv.sym(name), ...(opts.extraTopics ?? [])],
-      value: sv.map(body),
+      topic: [sv.sym(name), ...topics],
+      value: sv.map(Object.fromEntries(present)),
     };
     return e;
   }
 
-  init(members: string[], threshold = 2, admin?: string) {
-    return this.event('init', {
-      admin: admin ? sv.addr(admin) : sv.none(),
-      members: sv.vec(members.map(sv.addr)),
-      policy: policy(1, threshold, { high_value_amount: sv.i128(500_0000000) }),
+  /**
+   * The constructor event. Members hold every role unless a role mask is given. The treasury's own
+   * id doubles as its default token; payments need `threshold` approvals in every token.
+   */
+  init(
+    members: (string | { address: string; roles: RoleMask })[],
+    threshold = 2,
+    opts: { tokens?: string[]; allowlist?: string[] } = {},
+  ) {
+    const policy = { maxAmount: 2n ** 120n, tiers: [{ minAmount: 0n, approvals: threshold }] };
+    const tokens = (opts.tokens ?? [this.contractId]).map((t) => ({
+      key: new Address(t).toScVal(),
+      sort: Buffer.from(StrKey.decodeContract(t)).toString('hex'),
+    }));
+    tokens.sort((a, b) => (a.sort < b.sort ? -1 : 1));
+    return this.event('treasury_initialized', [], {
+      config: encodeConfig({
+        governanceThreshold: threshold,
+        governanceDelay: 60n,
+        maxProposalTtl: 604_800n,
+        allowlistEnabled: true,
+        paused: false,
+        version: 0,
+      }),
+      members: encodeMembers(
+        members.map((m) => (typeof m === 'string' ? { address: m, roles: ALL_ROLES } : m)),
+      ),
+      asset_policies: xdr.ScVal.scvMap(
+        tokens.map((t) => new xdr.ScMapEntry({ key: t.key, val: encodeAssetPolicy(policy) })),
+      ),
+      budgets: sv.vec([]),
+      allowlist: sv.vec((opts.allowlist ?? []).map(sv.addr)),
     });
   }
 
+  /** `proposal_created` for a payment. */
   proposed(p: {
     id: number;
     proposer: string;
     recipient: string;
     token: string;
     amount: bigint | number;
-    expiresAt?: number;
-    policyVersion?: number;
-    required?: number;
+    department?: number;
+    expiresAt?: number | bigint;
+    configVersion?: number;
     metadataHash?: string;
-    department?: string;
   }) {
-    return this.event('proposed', {
-      id: sv.u64(p.id),
-      proposer: sv.addr(p.proposer),
-      recipient: sv.addr(p.recipient),
-      token: sv.addr(p.token),
-      amount: sv.i128(p.amount),
+    const { recipient: to, token, amount, department = 1 } = p;
+    return this.proposedAction({
+      ...p,
+      action: { type: 'Payment', to, token, amount: BigInt(amount), department },
+    });
+  }
+
+  proposedAction(p: {
+    id: number;
+    proposer: string;
+    action: Action;
+    expiresAt?: number | bigint;
+    configVersion?: number;
+    metadataHash?: string;
+  }) {
+    return this.event('proposal_created', [sv.u64(p.id), sv.addr(p.proposer)], {
+      action: encodeAction(p.action),
       expires_at: sv.u64(p.expiresAt ?? Math.floor(Date.now() / 1000) + 86_400),
-      policy_version: sv.u32(p.policyVersion ?? 1),
-      required_approvals: sv.u32(p.required ?? 2),
-      department: p.department ? sv.sym(p.department) : sv.none(),
-      metadata_hash: p.metadataHash ? sv.bytes(p.metadataHash) : sv.none(),
+      config_version: sv.u32(p.configVersion ?? 0),
+      metadata_hash: p.metadataHash ? sv.bytes(p.metadataHash) : undefined,
     });
   }
 
   approved(id: number, approver: string, approvals: number) {
-    return this.event('approved', {
-      id: sv.u64(id),
-      approver: sv.addr(approver),
+    return this.event('proposal_approved', [sv.u64(id), sv.addr(approver)], {
       approvals: sv.u32(approvals),
     });
   }
 
-  revoked(id: number, approver: string, approvals: number) {
-    return this.event('revoked', {
-      id: sv.u64(id),
-      approver: sv.addr(approver),
-      approvals: sv.u32(approvals),
-    });
+  ready(id: number, readyAt: number | bigint) {
+    return this.event('proposal_ready', [sv.u64(id)], { ready_at: sv.u64(readyAt) });
+  }
+
+  revoked(id: number, approver: string) {
+    return this.event('approval_revoked', [sv.u64(id), sv.addr(approver)]);
   }
 
   executed(id: number, executor: string) {
-    return this.event('executed', {
-      id: sv.u64(id),
-      executor: sv.addr(executor),
-      period_spent: sv.i128(100),
-    });
+    return this.event('proposal_executed', [sv.u64(id)], { executor: sv.addr(executor) });
   }
 
   cancelled(id: number, by: string) {
-    return this.event('cancelled', { id: sv.u64(id), by: sv.addr(by) });
+    return this.event('proposal_cancelled', [sv.u64(id)], { by: sv.addr(by) });
   }
 
-  memberAdded(member: string, role?: string) {
-    return this.event('mem_add', { member: sv.addr(member), role: role ? sv.sym(role) : sv.none() });
-  }
-
-  memberRemoved(member: string) {
-    return this.event('mem_rm', { member: sv.addr(member) });
-  }
-
-  policyUpdated(version: number, threshold: number) {
-    return this.event('policy', { policy: policy(version, threshold) });
-  }
-
-  allowAdded(recipient: string, label?: string) {
-    return this.event('allow_add', {
-      recipient: sv.addr(recipient),
-      label: label ? sv.str(label) : sv.none(),
+  paymentExecuted(p: { id: number; token: string; to: string; amount: number | bigint }) {
+    return this.event('payment_executed', [sv.u64(p.id), sv.addr(p.token)], {
+      to: sv.addr(p.to),
+      amount: sv.i128(p.amount),
+      department: sv.u32(1),
+      window: sv.u64(24_323),
+      window_spent: sv.i128(p.amount),
     });
   }
 
-  allowRemoved(recipient: string) {
-    return this.event('allow_rm', { recipient: sv.addr(recipient) });
+  /** An executed governance action; `version` is the new `Config.version`. */
+  configUpdated(id: number, version: number, action: Action) {
+    return this.event('config_updated', [sv.u64(id)], {
+      version: sv.u32(version),
+      action: encodeAction(action),
+    });
+  }
+
+  paused(by: string) {
+    return this.event('paused', [], { by: sv.addr(by) });
+  }
+
+  deposited(token: string, from: string, amount: number | bigint) {
+    return this.event('deposited', [sv.addr(token), sv.addr(from)], { amount: sv.i128(amount) });
+  }
+
+  pruned(id: number) {
+    return this.event('proposal_pruned', [sv.u64(id)]);
+  }
+
+  migrated(from: number, to: number) {
+    return this.event('storage_migrated', [], { from: sv.u32(from), to: sv.u32(to) });
   }
 }

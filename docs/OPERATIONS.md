@@ -61,7 +61,8 @@ backfill.
 **Unknown events.** A registered treasury emitted an event name this version doesn't know. The worker
 logs a warning with the event name and transaction. Either the contract was upgraded or the
 registered contract isn't a StellarSafe treasury. The raw event is kept in `chain_events`, so nothing
-is lost: update the API, then reproject as described below.
+is lost: update the API, then reproject as described below. Treasuries indexed before the API could
+read the real contract events have all their events stored as unknown; `--all` recovers them.
 
 **Invalid events (`decode_error` set).** The contract emitted something the decoder rejects. Fix
 the decoder (see [EVENTS.md](EVENTS.md)), deploy, then run

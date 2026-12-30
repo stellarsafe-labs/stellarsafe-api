@@ -109,7 +109,7 @@ Integration tests use a real Postgres and a fake chain (`test/helpers/fake-chain
 ## Documentation
 
 - [Architecture](docs/ARCHITECTURE.md): modules, indexer design, outbox, data model
-- [Contract event schema](docs/EVENTS.md): the interface `stellarsafe-contracts` must emit
+- [Contract event schema](docs/EVENTS.md): the contract events the indexer reads
 - [Notifications](docs/WEBHOOKS.md): webhook payloads, signature verification, retries, email
 - [Performance](docs/PERFORMANCE.md): load-test results and how to reproduce them
 - [Operations](docs/OPERATIONS.md): deployment, configuration, monitoring, runbooks

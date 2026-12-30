@@ -196,6 +196,11 @@ describe('treasury queries', () => {
     t.chain.balances.set(`${usdc}:${id}`, '200000000000');
     advance(f);
     t.chain.events.push(
+      f.configUpdated(0, 1, {
+        type: 'SetAssetPolicy',
+        token: usdc,
+        policy: { maxAmount: 100n, tiers: [{ minAmount: 0n, approvals: 1 }] },
+      }),
       f.proposed({ id: 1, proposer: session.account, recipient: session.account, token: usdc, amount: 1 }),
     );
     await indexAll();
