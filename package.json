@@ -20,6 +20,7 @@
     "reproject": "tsx src/cli/reproject.ts",
     "rotate-secrets": "tsx src/cli/rotate-secrets.ts",
     "rotate-secrets:prod": "node dist/cli/rotate-secrets.js",
+    "demo": "tsx --env-file-if-exists=.env src/cli/demo.ts",
     "openapi": "tsx src/cli/openapi.ts",
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",

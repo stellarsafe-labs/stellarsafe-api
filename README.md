@@ -39,10 +39,18 @@ notifications.
 ## Quick start
 
 ```bash
-cp .env.example .env            # defaults target Stellar testnet
-docker compose up --build       # postgres + migrations + api (:3000) + worker
+docker compose up --build       # postgres + migrations + api (:3000) + worker, on Stellar testnet
 open http://localhost:3000/docs
 ```
+
+Then, in another terminal, register and index the shared demo treasury:
+
+```bash
+docker compose exec worker node dist/cli/demo.js
+```
+
+It prints what it indexed and links to try. The settings are the defaults in `.env.example`; override them
+in a `.env` file.
 
 Without Docker (needs Node 22+ and Postgres 14+):
 
@@ -52,6 +60,7 @@ cp .env.example .env            # point DATABASE_URL at your Postgres
 npm run migrate
 npm run dev                     # API with reload
 npm run dev:worker              # indexer + notifications (separate terminal)
+npm run demo                    # register and index the shared demo treasury
 ```
 
 ## Sign-in flow

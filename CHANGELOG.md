@@ -4,6 +4,11 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ## [0.1.0] - unreleased
 
+### Fixed
+
+- `docker compose up` works from a clean clone, without an `.env`. The API and worker used to crash because
+  the image has no `pino-pretty`. CI now starts the stack.
+
 ### Changed
 
 - **Breaking:** the indexer reads the events of the real `stellarsafe-contracts` treasury
@@ -24,6 +29,7 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ### Added
 
+- `demo` command that registers and indexes the shared testnet treasury.
 - Proposals say what they do (`action`), why they can't be executed (`blockedBy`) and when their timelock
   ends (`readyAt`).
 - `GET /treasuries/:id/policies` and `GET /treasuries/:id/budgets`, with spending in the current window.
