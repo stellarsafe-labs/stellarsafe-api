@@ -37,13 +37,14 @@ For small deployments, `RUN_WORKERS=true` runs the worker inside the API process
 
 Prometheus metrics (prefix `stellarsafe_`):
 
-| Metric                                   | Alert suggestion                          |
-| ---------------------------------------- | ----------------------------------------- |
-| `indexer_lag_ledgers`                    | > 120 for 5 min (about 10 min behind)     |
-| `indexer_errors_total`                   | rate > 0 for 10 min                       |
-| `indexer_events_total{result="invalid"}` | any increase: a contract/decoder mismatch |
-| `notification_deliveries_total{result}`  | dead/failure ratio                        |
-| `http_request_duration_seconds`          | p95 latency, 5xx rate                     |
+| Metric                                   | Alert suggestion                                              |
+| ---------------------------------------- | ------------------------------------------------------------- |
+| `indexer_lag_ledgers`                    | > 120 for 5 min (about 10 min behind)                         |
+| `indexer_errors_total`                   | rate > 0 for 10 min                                           |
+| `indexer_events_total{result="invalid"}` | any increase: a contract/decoder mismatch                     |
+| `indexer_events_total{result="unknown"}` | any increase: a treasury emits events this version can't read |
+| `notification_deliveries_total{result}`  | dead/failure ratio                                            |
+| `http_request_duration_seconds`          | p95 latency, 5xx rate                                         |
 
 ## Runbooks
 
@@ -56,6 +57,11 @@ for longer than RPC retention (about 7 days on public nodes). Events from the ga
 the read model. The contract state itself is unaffected. To recover, use an archival RPC: set
 `last_indexed_ledger = <deploy ledger> - 1` and `history_complete = true`, then let the worker
 backfill.
+
+**Unknown events.** A registered treasury emitted an event name this version doesn't know. The worker
+logs a warning with the event name and transaction. Either the contract was upgraded or the
+registered contract isn't a StellarSafe treasury. The raw event is kept in `chain_events`, so nothing
+is lost: update the API, then reproject as described below.
 
 **Invalid events (`decode_error` set).** The contract emitted something the decoder rejects. Fix
 the decoder (see [EVENTS.md](EVENTS.md)), deploy, then run
