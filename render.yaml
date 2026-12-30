@@ -1,0 +1,51 @@
+# yaml-language-server: $schema=https://render.com/schema/render.yaml.json
+# A small public TESTNET deployment on Render: API and worker in one service, plus Postgres.
+# Not for mainnet: the contracts are unaudited. See "Testnet deployment on Render" in docs/OPERATIONS.md.
+services:
+  - type: web
+    name: stellarsafe-api-testnet
+    runtime: docker
+    plan: 0.5c-512mb
+    region: oregon # cannot be changed later; must match the database
+    numInstances: 1 # rate limits are kept in memory
+    autoDeployTrigger: 'off' # deploy by hand
+    preDeployCommand: node dist/cli/migrate.js
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: RUN_WORKERS
+        value: 'true'
+      - key: DATABASE_URL
+        fromDatabase:
+          name: stellarsafe-testnet-db
+          property: connectionString
+      - key: PUBLIC_URL
+        fromService:
+          name: stellarsafe-api-testnet
+          type: web
+          envVarKey: RENDER_EXTERNAL_URL
+      - key: TRUST_PROXY
+        value: 'true'
+      - key: CORS_ORIGINS # the web app's URL; Render asks for it
+        sync: false
+      - key: STELLAR_NETWORK
+        value: testnet
+      - key: STELLAR_RPC_URL
+        value: https://soroban-testnet.stellar.org
+      - key: TRUSTED_WASM_HASHES # contract.lock.json
+        value: 95d307ca25de958bf03f302049171025952556233483551ae9f209b7952a7e1f
+      - key: JWT_SECRET
+        generateValue: true
+      - key: SECRETS_ENCRYPTION_KEY # back it up
+        generateValue: true
+      - key: METRICS_TOKEN
+        generateValue: true
+
+databases:
+  - name: stellarsafe-testnet-db
+    plan: 0.1c-256mb
+    region: oregon
+    postgresMajorVersion: '16'
+    diskSizeGB: 1 # the default is 15; it can grow but not shrink
+    ipAllowList: [] # only reachable from Render's private network

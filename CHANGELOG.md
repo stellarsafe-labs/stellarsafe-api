@@ -30,6 +30,7 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 ### Added
 
 - Daily end-to-end test that compares the API with the shared treasury on live testnet (`npm run test:e2e`).
+- `render.yaml`, a small testnet deployment on Render (see `docs/OPERATIONS.md`).
 - `demo` command that registers and indexes the shared testnet treasury.
 - Proposals say what they do (`action`), why they can't be executed (`blockedBy`) and when their timelock
   ends (`readyAt`).

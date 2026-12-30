@@ -12,6 +12,31 @@ The same image runs three roles:
 
 For small deployments, `RUN_WORKERS=true` runs the worker inside the API process.
 
+## Testnet deployment on Render
+
+[`render.yaml`](../render.yaml) describes a small public **testnet** deployment: the API and worker in one
+service, and a Postgres database that is only reachable from Render's private network. At Render's prices of
+December 2026 that is $7 + $6 + $0.30 for 1 GB of storage, about **$13.30 a month** before tax and extra
+bandwidth. Check [their prices](https://render.com/pricing) first.
+
+1. In the Render dashboard, create a Blueprint from this repository. It asks for `CORS_ORIGINS`: the URL of
+   the web app.
+2. Save a copy of the generated `SECRETS_ENCRYPTION_KEY` somewhere safe.
+3. In the service's shell, run `node dist/cli/demo.js` to register and index the shared demo treasury.
+4. Check `/health/ready`.
+
+Migrations run before each deploy. Deploys are started by hand (`autoDeployTrigger: off`). After an upgrade
+that asks for it, run `node dist/cli/reproject.js --all` in the shell.
+
+Things to know:
+
+- Only treasuries running the contract pinned in `contract.lock.json` can be registered. Update
+  `TRUSTED_WASM_HASHES` along with it; a test compares the two.
+- Client IPs come from `X-Forwarded-For`. Render reportedly keeps values sent by the client, which would
+  let someone get around the per-IP rate limits. Check this before relying on them.
+- Keep one instance, or add Redis: rate limits are kept in memory.
+- The public testnet RPC is rate-limited and has no uptime guarantee.
+
 ## Production checklist
 
 - [ ] `NODE_ENV=production` (HTTPS-only webhooks, JSON logs)
