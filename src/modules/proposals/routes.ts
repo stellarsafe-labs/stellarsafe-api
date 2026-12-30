@@ -18,17 +18,41 @@ const proposalSchema = z
     treasuryId: z.string(),
     status: z.enum(['pending', 'expired', 'executed', 'cancelled']),
     proposer: z.string(),
-    recipient: z.string(),
-    recipientAllowlisted: z.boolean(),
-    token: z.string(),
-    amount: z.string().describe("Amount in the token's smallest unit (i128 as decimal string)"),
-    department: z.string().nullable().describe('On-chain department number (u32 as decimal string)'),
+    kind: z.enum(['payment', 'governance']),
+    action: z
+      .looseObject({ type: z.string() })
+      .describe('What the proposal does, for example `{ "type": "AddMember", "member": "G…", "roles": 2 }`'),
+    recipient: z.string().nullable().describe('Null, like token, amount and department, unless a payment'),
+    recipientAllowlisted: z.boolean().nullable().describe('Null if unknown, or not a payment'),
+    token: z.string().nullable(),
+    amount: z.string().nullable().describe("Amount in the token's smallest unit (i128 as decimal string)"),
+    department: z.number().int().nullable().describe('On-chain department number (u32)'),
     policyVersion: z.number().int().describe('`Config.version` when the proposal was created'),
     policyOutdated: z
       .boolean()
       .describe(
-        "True when the token's rules changed after this proposal was created, so approvals given before the change no longer count",
+        'True when the rules changed after this proposal was created, so approvals given before the change no longer count',
       ),
+    blockedBy: z
+      .object({
+        code: z.number().int().nullable().describe('Contract error code, or null when `name` is `Unknown`'),
+        name: z.string().describe('Contract error name, such as `InsufficientApprovals` or `TimelockActive`'),
+        message: z.string(),
+      })
+      .nullable()
+      .describe(
+        'Why the proposal cannot be executed now, by the same checks as `get_proposal_state`. Null if nothing ' +
+          'known blocks it, or if it is closed. Whether a given member may execute it is not covered.',
+      ),
+    timelockSeconds: z
+      .string()
+      .nullable()
+      .describe('How long an open proposal must wait once approved. Null if it need not, or is closed'),
+    readyAt: z
+      .string()
+      .nullable()
+      .describe('When the timelock ends. Null until the proposal has its approvals, or without a timelock'),
+    pruned: z.boolean().describe('True when the contract has deleted its copy of the proposal'),
     requiredApprovals: z.number().int().nullable().describe('Null when the token has no known policy'),
     approvalsCount: z.number().int(),
     approvals: z
@@ -39,6 +63,7 @@ const proposalSchema = z
           txHash: z.string().nullable(),
           approvedAt: z.string().nullable(),
           approverIsMember: z.boolean(),
+          counts: z.boolean().describe('False when the approver no longer has the approver role'),
         }),
       )
       .optional(),
@@ -83,10 +108,11 @@ export const proposalRoutes: FastifyPluginAsyncZod<{
     {
       schema: {
         tags: ['proposals'],
-        summary: 'List payment proposals',
+        summary: 'List payment and governance proposals',
         params: idParams,
         querystring: z.object({
           status: z.enum(['pending', 'expired', 'executed', 'cancelled']).optional(),
+          kind: z.enum(['payment', 'governance']).optional(),
           proposer: accountIdSchema.optional(),
           limit: limitSchema,
           cursor: cursorSchema,
@@ -119,7 +145,7 @@ export const proposalRoutes: FastifyPluginAsyncZod<{
         tags: ['proposals'],
         summary: 'Store a proposal description and get its content hash',
         description:
-          'Call before proposing on-chain, then pass the returned `metadataHash` to `propose_payment`. ' +
+          'Call before proposing on-chain, then pass the returned `metadataHash` to `propose` or `propose_payment`. ' +
           'Metadata is content-addressed, immutable and only linked to proposals that commit to its hash.',
         security: [{ bearerAuth: [] }],
         params: idParams,

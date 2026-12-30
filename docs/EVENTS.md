@@ -87,11 +87,15 @@ everything. What stays unknown is listed in `treasuries.unknown_state`, never gu
 
 Views also don't say who executed or cancelled a proposal, or in which transaction.
 
-### Not covered yet
+The API returns this list as `unknownState`.
 
-- `GET /treasuries/:id/proposals` only returns payments. Governance proposals are stored, but the API
-  only shows them in the activity feed.
-- The API does not return budgets, payment timelocks, `ready_at` or `unknown_state` yet.
+### Why a proposal is blocked
+
+`blockedBy` on an open proposal repeats the checks of the contract's `get_proposal_state`, in the same
+order, on indexed state and the server's clock ([`blocked.ts`](../src/modules/proposals/blocked.ts)). Its
+`code` and `name` are the contract's error. When the answer depends on something in `unknownState`, `name`
+is `Unknown` and `code` is null. It does not cover who may execute, governance invariants, the treasury's
+balance or a pending storage migration. Simulate `execute` for a definitive answer.
 
 ## Test fixtures
 

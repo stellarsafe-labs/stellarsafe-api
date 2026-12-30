@@ -11,13 +11,23 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
   read before were never emitted by any contract. Activity and webhook `data` follow the new
   events: `proposalId` replaces `id`, and payment details are under `action`. Run
   `npm run reproject -- --all` after upgrading.
-- Governance proposals appear in the activity feed and webhooks, but not in the proposal endpoints yet.
+- **Breaking:** the API follows the contract's model.
+  - Treasuries: `config`, `storageVersion` and `unknownState` replace `admin`, `policy`, `policyVersion`
+    and `threshold`. Asset policies moved to `GET /treasuries/:id/policies`.
+  - Members: `roles` (a list) replaces `role`.
+  - Proposals: governance proposals are listed too (`?kind=payment` leaves them out), so `recipient`,
+    `recipientAllowlisted`, `token` and `amount` can be null. `department` is a number.
+- `proposal.expiring` is also sent for governance proposals.
 - **Breaking:** fields that only events reveal can be `null`: `addedLedger` and `addedAt` of members and
   recipients, and `created.ledger`, `created.txHash`, `requiredApprovals` and the approval details of
   proposals.
 
 ### Added
 
+- Proposals say what they do (`action`), why they can't be executed (`blockedBy`) and when their timelock
+  ends (`readyAt`).
+- `GET /treasuries/:id/policies` and `GET /treasuries/:id/budgets`, with spending in the current window.
+- `proposal.ready` says what is scheduled. `proposal.vetoable` tells guardians while they can still veto.
 - The read model stores member roles, asset policies, budgets and their spending, payment timelocks,
   the whole configuration and every kind of proposal (migration `0005`).
 - Treasuries whose constructor event is no longer available, or that missed events, are read from the

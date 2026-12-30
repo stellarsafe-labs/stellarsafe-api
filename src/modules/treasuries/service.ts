@@ -7,7 +7,8 @@ import { TtlCache } from '../../lib/ttl-cache.js';
 import { decodeCursor, paginate } from '../../lib/pagination.js';
 import { recordApiActivity } from '../activity/service.js';
 import { roleNames } from '@stellarsafe/sdk';
-import { sql } from 'kysely';
+import type { ContractAssetPolicy, ContractBudget, ContractConfig } from '../../indexer/state.js';
+import { windowAt } from '../proposals/blocked.js';
 import { z } from 'zod';
 
 export interface TreasuryDto {
@@ -17,10 +18,9 @@ export interface TreasuryDto {
   description: string | null;
   status: 'pending' | 'active';
   wasmHash: string | null;
-  admin: string | null;
-  policy: Record<string, unknown> | null;
-  policyVersion: number | null;
-  threshold: number | null;
+  config: (ContractConfig & { independentExecutor: boolean | null }) | null;
+  storageVersion: number | null;
+  unknownState: string[];
   memberCount: number;
   pendingProposalCount: number;
   initializedAt: string | null;
@@ -33,7 +33,6 @@ export interface TreasuryDto {
 type TreasuryRow = Treasury & {
   member_count: string | number;
   pending_count: string | number;
-  asset_policies: unknown;
 };
 
 const listCursor = z.tuple([z.iso.datetime(), z.string()]);
@@ -64,15 +63,9 @@ export class TreasuryService {
           .selectFrom('proposals as p')
           .whereRef('p.contract_id', '=', 't.contract_id')
           .where('p.status', '=', 'pending')
-          .where('p.action_type', '=', 'Payment')
           .where('p.expires_at', '>', new Date())
           .select(eb.fn.countAll().as('c'))
           .as('pending_count'),
-        sql`(
-          SELECT coalesce(jsonb_agg(jsonb_build_object('token', a.token, 'policy',
-            jsonb_build_object('maxAmount', a.max_amount::text, 'tiers', a.tiers)) ORDER BY a.token), '[]')
-          FROM treasury_asset_policies a WHERE a.contract_id = t.contract_id
-        )`.as('asset_policies'),
       ]);
   }
 
@@ -258,14 +251,14 @@ export class TreasuryService {
       .execute();
     return rows.map((r) => ({
       account: r.account,
-      role: roleNames(r.roles).join(',').toLowerCase(),
+      roles: roleNames(r.roles).map((name) => name.toLowerCase() as Lowercase<typeof name>),
       addedLedger: r.added_ledger,
       addedAt: r.added_at?.toISOString() ?? null,
     }));
   }
 
   async recipients(contractId: string) {
-    await this.assertExists(contractId);
+    const { unknown_state } = await this.assertExists(contractId);
     const rows = await this.db
       .selectFrom('treasury_recipients')
       .selectAll()
@@ -273,15 +266,72 @@ export class TreasuryService {
       .orderBy('added_ledger')
       .orderBy('address')
       .execute();
-    return rows.map((r) => ({
+    const items = rows.map((r) => ({
       address: r.address,
       label: r.label,
       addedLedger: r.added_ledger,
       addedAt: r.added_at?.toISOString() ?? null,
     }));
+    return { items, complete: !unknown_state.includes('recipients') };
   }
 
-  /** Live balances read from chain (not the index). Tokens default to every token the treasury has proposed. */
+  async policies(contractId: string) {
+    await this.assertExists(contractId);
+    const rows = await this.db
+      .selectFrom('treasury_asset_policies as a')
+      .leftJoin('treasury_payment_timelocks as l', (j) =>
+        j.onRef('l.contract_id', '=', 'a.contract_id').onRef('l.token', '=', 'a.token'),
+      )
+      .select(['a.token', 'a.max_amount', 'a.tiers', 'l.delay_from', 'l.delay_seconds'])
+      .where('a.contract_id', '=', contractId)
+      .orderBy('a.token')
+      .execute();
+    return rows.map((r) => ({
+      token: r.token,
+      maxAmount: r.max_amount,
+      tiers: r.tiers as ContractAssetPolicy['tiers'],
+      timelock:
+        r.delay_from !== null && r.delay_seconds !== null
+          ? { delayFrom: r.delay_from, delay: r.delay_seconds }
+          : null,
+    }));
+  }
+
+  async budgets(contractId: string, now = new Date()) {
+    const { unknown_state } = await this.assertExists(contractId);
+    const rows = await this.db
+      .selectFrom('treasury_budgets')
+      .selectAll()
+      .where('contract_id', '=', contractId)
+      .where('limit_amount', 'is not', null)
+      .$narrowType<{ limit_amount: string }>()
+      .orderBy('department')
+      .orderBy('token')
+      .execute();
+    const items = rows.map((r) => {
+      const period = r.period as ContractBudget['period'];
+      const window = windowAt(period, now);
+      // The counter belongs to the window of the last payment; a new window starts at zero.
+      const spent = window && r.usage_window === String(window.id) ? BigInt(r.usage_spent ?? 0) : 0n;
+      const left = BigInt(r.limit_amount) - spent;
+      return {
+        department: Number(r.department),
+        token: r.token,
+        limit: r.limit_amount,
+        period,
+        window: window && {
+          id: String(window.id),
+          start: new Date(Number(window.start) * 1000).toISOString(),
+          end: new Date(Number(window.end) * 1000).toISOString(),
+        },
+        spent: window && String(spent),
+        remaining: window && String(left > 0n ? left : 0n),
+      };
+    });
+    return { items, complete: !unknown_state.includes('budgets') };
+  }
+
+  /** Live balances read from chain (not the index). Tokens default to those with a policy, then those proposed. */
   async balances(contractId: string, tokens: string[] = []) {
     await this.assertExists(contractId);
     const known = await this.db
@@ -293,7 +343,13 @@ export class TreasuryService {
       .$narrowType<{ token: string }>()
       .limit(20)
       .execute();
-    const all = [...new Set([...tokens, ...known.map((k) => k.token)])].slice(0, 20);
+    const policies = await this.db
+      .selectFrom('treasury_asset_policies')
+      .select('token')
+      .where('contract_id', '=', contractId)
+      .orderBy('token')
+      .execute();
+    const all = [...new Set([...tokens, ...[...policies, ...known].map((k) => k.token)])].slice(0, 20);
     const balances = await Promise.all(
       all.map(async (token) => {
         try {
@@ -319,10 +375,11 @@ function toDto(r: TreasuryRow): TreasuryDto {
     description: r.description,
     status: r.status,
     wasmHash: r.wasm_hash,
-    admin: r.admin,
-    policy: r.config ? { ...r.config, assetPolicies: r.asset_policies } : null,
-    policyVersion: r.policy_version,
-    threshold: r.threshold,
+    config: r.config
+      ? { ...(r.config as ContractConfig), independentExecutor: r.independent_executor }
+      : null,
+    storageVersion: r.storage_version,
+    unknownState: r.unknown_state,
     memberCount: Number(r.member_count),
     pendingProposalCount: Number(r.pending_count),
     initializedAt: r.initialized_at?.toISOString() ?? null,

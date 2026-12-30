@@ -16,12 +16,34 @@ Authorization: Bearer <access token>
 
 The response contains `secret` (`whsec_…`). **It is only shown here and on rotate.** Store it securely.
 
-Event types: every API type listed in [EVENTS.md](EVENTS.md#events), plus `proposal.expiring`. The
-test endpoint sends `ping`.
+Event types: every API type listed in [EVENTS.md](EVENTS.md#events), plus `proposal.vetoable` and
+`proposal.expiring`. The test endpoint sends `ping`.
+
+### `proposal.ready` and `proposal.vetoable`
+
+A governance change, or a payment large enough for its token's timelock, is scheduled once it has its
+approvals. Both events are queued at that moment, with the same `data`:
+
+- **`proposal.ready`** tells every member what will happen and when.
+- **`proposal.vetoable`** only goes to members with the guardian role, who can still `cancel` the proposal
+  until it is executed. It is not sent if the proposal has closed or expired by then, or if it removes a
+  guardian or changes a guardian's roles, because the contract refuses that veto.
+
+```json
+{
+  "proposalId": "4",
+  "readyAt": "1798544686",
+  "expiresAt": "1798548216",
+  "action": { "type": "SetRecipientAllowed", "recipient": "G…", "allowed": true }
+}
+```
+
+Times are unix seconds. The proposal can be executed from `readyAt`. A guardian subscribed to both events
+gets both.
 
 ### `proposal.expiring`
 
-Unlike the others, this event comes from the worker, not the chain, and is only sent for payments. Every
+Unlike the others, this event comes from the worker, not the chain. Every
 `PROPOSAL_EXPIRY_REMINDER_INTERVAL_MS` (default 5 min) the worker looks for pending proposals that
 expire within `PROPOSAL_EXPIRY_REMINDER_HOURS` (default 24, `0` turns reminders off). It sends **one
 reminder per proposal**, even across restarts, several workers and reprojection. Executed,
@@ -38,6 +60,7 @@ There is no `eventId`, `ledger` or `txHash`, and `occurredAt` is when the remind
   "data": {
     "id": "7",
     "proposer": "G…",
+    "action": { "type": "Payment", … },
     "recipient": "G…",
     "token": "C…",
     "amount": "5000000000",
@@ -47,6 +70,8 @@ There is no `eventId`, `ledger` or `txHash`, and `occurredAt` is when the remind
   }
 }
 ```
+
+For governance proposals, `recipient`, `token` and `amount` are null; `action` says what they do.
 
 Slack, Discord and email show it as `Proposal #7 in treasury CABC…WXYZ expires at
 2026-11-07T09:30:00Z (1/2 approvals): 5000000000 of CTOK…EN12 to GREC…IPNT`.

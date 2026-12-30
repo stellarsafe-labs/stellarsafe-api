@@ -76,6 +76,12 @@ export const DOMAIN_EVENT_TYPE_VALUES = [
 ] as const;
 export type DomainEventType = (typeof DOMAIN_EVENT_TYPE_VALUES)[number];
 
+/**
+ * Sent to guardians, next to `proposal.ready`, while they can still cancel the proposal. Not in the list
+ * above because it is a notification only: the contract has no such event.
+ */
+export const PROPOSAL_VETOABLE_EVENT = 'proposal.vetoable' as const;
+
 const DOMAIN_EVENT_TYPES = {
   treasury_initialized: 'treasury.initialized',
   proposal_created: 'proposal.created',
