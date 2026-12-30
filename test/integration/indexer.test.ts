@@ -410,7 +410,7 @@ describe('indexer', () => {
         p.requiredApprovals,
       ],
     );
-    // 4, 5, 7 and 9 are governance proposals, which the read model does not store yet.
+    // 4, 5, 7 and 9 are governance proposals, which the proposal endpoints do not list yet.
     expect(proposals).toEqual([
       ['8', 'executed', '100000000', 1],
       ['6', 'executed', '15000000000', 2],

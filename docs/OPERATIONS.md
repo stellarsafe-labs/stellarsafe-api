@@ -43,6 +43,7 @@ Prometheus metrics (prefix `stellarsafe_`):
 | `indexer_errors_total`                   | rate > 0 for 10 min                                           |
 | `indexer_events_total{result="invalid"}` | any increase: a contract/decoder mismatch                     |
 | `indexer_events_total{result="unknown"}` | any increase: a treasury emits events this version can't read |
+| `indexer_state_mismatches_total`         | any increase: a projector bug, or a contract it can't follow  |
 | `notification_deliveries_total{result}`  | dead/failure ratio                                            |
 | `http_request_duration_seconds`          | p95 latency, 5xx rate                                         |
 
@@ -53,8 +54,9 @@ rate limiting (use a better RPC) or the window being too large (lower `INDEXER_W
 The indexer resumes from its checkpoints, so a restart is always safe.
 
 **`historyComplete: false` on a treasury.** The treasury was registered, or the worker was down,
-for longer than RPC retention (about 7 days on public nodes). Events from the gap are missing from
-the read model. The contract state itself is unaffected. To recover, use an archival RPC: set
+for longer than RPC retention (about 7 days on public nodes). The current state is read from the
+contract's views instead, but the activity feed misses the gap, and `unknown_state` lists what the
+views can't tell. A failed read is tried again every hour. To recover the full history, use an archival RPC: set
 `last_indexed_ledger = <deploy ledger> - 1` and `history_complete = true`, then let the worker
 backfill.
 
@@ -63,6 +65,11 @@ logs a warning with the event name and transaction. Either the contract was upgr
 registered contract isn't a StellarSafe treasury. The raw event is kept in `chain_events`, so nothing
 is lost: update the API, then reproject as described below. Treasuries indexed before the API could
 read the real contract events have all their events stored as unknown; `--all` recovers them.
+
+**State mismatch.** A proposal's indexed approvals, requirement or timelock differed from the
+contract's `get_proposal_state`. The worker logs both and repairs the read model from the views, so
+users see correct data, but the projector has a bug: compare the logged values with the treasury's
+rows in `chain_events`.
 
 **Invalid events (`decode_error` set).** The contract emitted something the decoder rejects. Fix
 the decoder (see [EVENTS.md](EVENTS.md)), deploy, then run

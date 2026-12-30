@@ -41,7 +41,7 @@ execute or block payments. Its data can be stale or, if the server is compromise
 | Proposals     | `src/modules/proposals`     | Proposal queries, computed status, content-addressed metadata                      |
 | Activity      | `src/modules/activity`      | Unified audit trail (chain + API), filters, CSV export                             |
 | Notifications | `src/modules/notifications` | Webhook subscriptions, SSRF guard, signing, dispatcher                             |
-| Indexer       | `src/indexer`               | Event fetch, decode, projection, reprojection                                      |
+| Indexer       | `src/indexer`               | Event fetch, decode, projection, snapshots, checks, reprojection                   |
 | Chain         | `src/chain`                 | The only code that talks to RPC (`ChainClient` interface)                          |
 
 ## Indexer design
@@ -58,10 +58,14 @@ execute or block payments. Its data can be stale or, if the server is compromise
    outbox. A crash or a second replica can't skip events or apply them twice.
 4. **No reorgs.** Stellar consensus is final, so the indexer never rolls anything back.
 5. **Retention gaps.** RPC keeps about 7 days of history. If a treasury's checkpoint is older than
-   that, the indexer jumps ahead and sets `historyComplete: false`.
+   that, the indexer jumps ahead, sets `historyComplete: false` and reads the current state from the
+   contract's views (see Snapshots in [EVENTS.md](EVENTS.md#snapshots)).
 6. **Bad events.** Every event is stored raw (XDR). Undecodable events are kept with
    `decode_error` and skipped. After fixing the decoder, rebuild with `npm run reproject -- <id>`.
-   That rebuilds projections from the raw log and sends no notifications.
+   That rebuilds projections from the raw log and the stored snapshots, without asking the chain, and
+   sends no notifications.
+7. **Checks.** `Reconciler` compares open proposals with `get_proposal_state` after they or any rule
+   change, because approvals can stop counting without an event.
 
 ## Notifications
 
@@ -80,11 +84,13 @@ Receivers should de-duplicate on the `X-StellarSafe-Delivery` header. See [WEBHO
 
 ## Data model
 
-See [`src/db/migrations/0001_initial.ts`](../src/db/migrations/0001_initial.ts). Tables fall into
-three groups:
+See [`src/db/schema.ts`](../src/db/schema.ts). Tables fall into
+four groups:
 
 - **Auth**: `auth_challenges`, `refresh_tokens`
-- **Read model** (rebuildable from `chain_events`): `treasuries`, `treasury_members`,
-  `treasury_recipients`, `proposals`, `proposal_approvals`, chain rows in `activity`
+- **Raw log** (never rebuilt): `chain_events`, `treasury_snapshots`
+- **Read model** (rebuildable from the raw log): `treasuries`, `treasury_members`,
+  `treasury_recipients`, `treasury_asset_policies`, `treasury_payment_timelocks`, `treasury_budgets`,
+  `proposals`, `proposal_approvals`, chain rows in `activity`
 - **Off-chain state** (not rebuildable): treasury names and descriptions, `proposal_metadata`,
   API rows in `activity`, and the notification tables

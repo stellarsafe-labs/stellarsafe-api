@@ -519,16 +519,25 @@
           "policyVersion": {
             "type": "integer",
             "minimum": -9007199254740991,
-            "maximum": 9007199254740991
+            "maximum": 9007199254740991,
+            "description": "`Config.version` when the proposal was created"
           },
           "policyOutdated": {
             "type": "boolean",
             "description": "True when the token's rules changed after this proposal was created, so approvals given before the change no longer count"
           },
           "requiredApprovals": {
-            "type": "integer",
-            "minimum": -9007199254740991,
-            "maximum": 9007199254740991
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Null when the token has no known policy"
           },
           "approvalsCount": {
             "type": "integer",
@@ -544,15 +553,28 @@
                   "type": "string"
                 },
                 "ledger": {
-                  "type": "integer",
-                  "minimum": -9007199254740991,
-                  "maximum": 9007199254740991
+                  "anyOf": [
+                    {
+                      "type": "integer",
+                      "minimum": -9007199254740991,
+                      "maximum": 9007199254740991
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
                 },
                 "txHash": {
-                  "type": "string"
+                  "type": [
+                    "string",
+                    "null"
+                  ]
                 },
                 "approvedAt": {
-                  "type": "string"
+                  "type": [
+                    "string",
+                    "null"
+                  ]
                 },
                 "approverIsMember": {
                   "type": "boolean"
@@ -575,15 +597,25 @@
             "type": "object",
             "properties": {
               "ledger": {
-                "type": "integer",
-                "minimum": -9007199254740991,
-                "maximum": 9007199254740991
+                "anyOf": [
+                  {
+                    "type": "integer",
+                    "minimum": -9007199254740991,
+                    "maximum": 9007199254740991
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
               },
               "at": {
                 "type": "string"
               },
               "txHash": {
-                "type": "string"
+                "type": [
+                  "string",
+                  "null"
+                ]
               }
             },
             "required": [
@@ -605,13 +637,14 @@
                     ]
                   },
                   "at": {
+                    "type": "string"
+                  },
+                  "txHash": {
+                    "description": "Null, like `by`, when the event was not indexed",
                     "type": [
                       "string",
                       "null"
                     ]
-                  },
-                  "txHash": {
-                    "type": "string"
                   }
                 },
                 "required": [
@@ -638,13 +671,14 @@
                     ]
                   },
                   "at": {
+                    "type": "string"
+                  },
+                  "txHash": {
+                    "description": "Null, like `by`, when the event was not indexed",
                     "type": [
                       "string",
                       "null"
                     ]
-                  },
-                  "txHash": {
-                    "type": "string"
                   }
                 },
                 "required": [
@@ -956,12 +990,22 @@
             "description": "Comma-separated roles: `proposer`, `approver`, `executor`, `guardian`"
           },
           "addedLedger": {
-            "type": "integer",
-            "minimum": -9007199254740991,
-            "maximum": 9007199254740991
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "addedAt": {
-            "type": "string"
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
@@ -985,12 +1029,22 @@
             ]
           },
           "addedLedger": {
-            "type": "integer",
-            "minimum": -9007199254740991,
-            "maximum": 9007199254740991
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "addedAt": {
-            "type": "string"
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [

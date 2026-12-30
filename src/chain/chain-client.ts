@@ -23,6 +23,16 @@ export interface ChainClient {
   getContractWasmHash(contractId: string): Promise<string | null>;
   /** Token balance (decimal string) of `holder` via a read-only simulation, or null if the call fails. */
   getTokenBalance(token: string, holder: string): Promise<string | null>;
+  /**
+   * Result of a contract view and the ledger whose state it reflects, or null if the call fails (for
+   * example because the contract has no such function).
+   */
+  readView(contractId: string, method: string, args?: xdr.ScVal[]): Promise<ViewResult | null>;
+}
+
+export interface ViewResult {
+  value: xdr.ScVal;
+  ledger: number;
 }
 
 /** Simulation-only source account; never needs to exist on-chain. */
@@ -127,16 +137,21 @@ export class StellarChainClient implements ChainClient {
   }
 
   async getTokenBalance(token: string, holder: string): Promise<string | null> {
+    const view = await this.readView(token, 'balance', [new Address(holder).toScVal()]);
+    return view ? String(scValToNative(view.value)) : null;
+  }
+
+  async readView(contractId: string, method: string, args: xdr.ScVal[] = []): Promise<ViewResult | null> {
     const tx = new TransactionBuilder(new Account(NULL_ACCOUNT, '0'), {
       fee: BASE_FEE,
       networkPassphrase: this.opts.networkPassphrase,
     })
-      .addOperation(new Contract(token).call('balance', new Address(holder).toScVal()))
+      .addOperation(new Contract(contractId).call(method, ...args))
       .setTimeout(30)
       .build();
     const sim = await this.retry(() => this.server.simulateTransaction(tx));
     if (!rpc.Api.isSimulationSuccess(sim) || !sim.result) return null;
-    return String(scValToNative(sim.result.retval));
+    return { value: sim.result.retval, ledger: sim.latestLedger };
   }
 
   /** Retries transient failures (network, 5xx, 429) with exponential backoff. */

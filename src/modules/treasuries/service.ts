@@ -6,6 +6,8 @@ import { AppError, badRequest, conflict, forbidden, notFound, unprocessable } fr
 import { TtlCache } from '../../lib/ttl-cache.js';
 import { decodeCursor, paginate } from '../../lib/pagination.js';
 import { recordApiActivity } from '../activity/service.js';
+import { roleNames } from '@stellarsafe/sdk';
+import { sql } from 'kysely';
 import { z } from 'zod';
 
 export interface TreasuryDto {
@@ -28,7 +30,11 @@ export interface TreasuryDto {
   indexing: { startLedger: number; lastIndexedLedger: number; historyComplete: boolean };
 }
 
-type TreasuryRow = Treasury & { member_count: string | number; pending_count: string | number };
+type TreasuryRow = Treasury & {
+  member_count: string | number;
+  pending_count: string | number;
+  asset_policies: unknown;
+};
 
 const listCursor = z.tuple([z.iso.datetime(), z.string()]);
 /** Each registration adds indexer load; Sybil accounts are cheap, so also keep TRUSTED_WASM_HASHES set. */
@@ -58,9 +64,15 @@ export class TreasuryService {
           .selectFrom('proposals as p')
           .whereRef('p.contract_id', '=', 't.contract_id')
           .where('p.status', '=', 'pending')
+          .where('p.action_type', '=', 'Payment')
           .where('p.expires_at', '>', new Date())
           .select(eb.fn.countAll().as('c'))
           .as('pending_count'),
+        sql`(
+          SELECT coalesce(jsonb_agg(jsonb_build_object('token', a.token, 'policy',
+            jsonb_build_object('maxAmount', a.max_amount::text, 'tiers', a.tiers)) ORDER BY a.token), '[]')
+          FROM treasury_asset_policies a WHERE a.contract_id = t.contract_id
+        )`.as('asset_policies'),
       ]);
   }
 
@@ -246,9 +258,9 @@ export class TreasuryService {
       .execute();
     return rows.map((r) => ({
       account: r.account,
-      role: r.role,
+      role: roleNames(r.roles).join(',').toLowerCase(),
       addedLedger: r.added_ledger,
-      addedAt: r.added_at.toISOString(),
+      addedAt: r.added_at?.toISOString() ?? null,
     }));
   }
 
@@ -265,7 +277,7 @@ export class TreasuryService {
       address: r.address,
       label: r.label,
       addedLedger: r.added_ledger,
-      addedAt: r.added_at.toISOString(),
+      addedAt: r.added_at?.toISOString() ?? null,
     }));
   }
 
@@ -277,6 +289,8 @@ export class TreasuryService {
       .select('token')
       .distinct()
       .where('contract_id', '=', contractId)
+      .where('token', 'is not', null)
+      .$narrowType<{ token: string }>()
       .limit(20)
       .execute();
     const all = [...new Set([...tokens, ...known.map((k) => k.token)])].slice(0, 20);
@@ -306,7 +320,7 @@ function toDto(r: TreasuryRow): TreasuryDto {
     status: r.status,
     wasmHash: r.wasm_hash,
     admin: r.admin,
-    policy: (r.policy as Record<string, unknown> | null) ?? null,
+    policy: r.config ? { ...r.config, assetPolicies: r.asset_policies } : null,
     policyVersion: r.policy_version,
     threshold: r.threshold,
     memberCount: Number(r.member_count),

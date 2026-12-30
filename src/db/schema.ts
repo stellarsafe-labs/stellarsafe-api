@@ -44,7 +44,14 @@ export interface TreasuriesTable {
   initialized_ledger: number | null;
   initialized_at: Timestamp | null;
   admin: string | null;
-  policy: Json | null;
+  /** The contract's `Config`. */
+  config: Json | null;
+  independent_executor: boolean | null;
+  storage_version: number | null;
+  /** Parts of the state that neither events nor views revealed; see `UnknownState`. */
+  unknown_state: Generated<string[]>;
+  resync_reason: 'gap' | 'mismatch' | null;
+  snapshot_attempted_at: Timestamp | null;
   policy_version: number | null;
   threshold: number | null;
   created_at: TimestampDefault;
@@ -54,36 +61,86 @@ export interface TreasuriesTable {
 export interface TreasuryMembersTable {
   contract_id: string;
   account: string;
-  role: string;
-  added_ledger: number;
-  added_at: Timestamp;
+  /** Bitmask: proposer 1, approver 2, executor 4, guardian 8. */
+  roles: number;
+  /** Null when the member was read from a view. */
+  added_ledger: number | null;
+  added_at: Timestamp | null;
+}
+
+export interface TreasuryAssetPoliciesTable {
+  contract_id: string;
+  token: string;
+  max_amount: Numeric;
+  tiers: Json;
+  updated_ledger: number;
+}
+
+export interface TreasuryPaymentTimelocksTable {
+  contract_id: string;
+  token: string;
+  delay_from: Numeric;
+  delay_seconds: Numeric;
+  updated_ledger: number;
+}
+
+export interface TreasuryBudgetsTable {
+  contract_id: string;
+  department: Numeric;
+  token: string;
+  /** Null when there is no budget; the spend counter outlives it, as in the contract. */
+  limit_amount: Numeric | null;
+  period: Json | null;
+  usage_window: Numeric | null;
+  usage_spent: Numeric | null;
+  updated_ledger: number;
+}
+
+export interface TreasurySnapshotsTable {
+  contract_id: string;
+  ledger: number;
+  reason: 'no_init' | 'gap' | 'mismatch';
+  data: Json;
+  created_at: TimestampDefault;
 }
 
 export interface TreasuryRecipientsTable {
   contract_id: string;
   address: string;
   label: string | null;
-  added_ledger: number;
-  added_at: Timestamp;
+  /** Null when the recipient was read from a view. */
+  added_ledger: number | null;
+  added_at: Timestamp | null;
 }
 
 export interface ProposalsTable {
   contract_id: string;
   proposal_id: Numeric;
   proposer: string;
-  recipient: string;
-  token: string;
-  amount: Numeric;
+  action_type: string;
+  action: Json;
+  /** Null, like token, amount and department, unless the action is a payment. */
+  recipient: string | null;
+  token: string | null;
+  amount: Numeric | null;
   department: string | null;
   metadata_hash: string | null;
+  /** `Config.version` when the proposal was created. */
   policy_version: number;
-  required_approvals: number;
+  /** Null when the token has no policy, or the policy is unknown. */
+  required_approvals: number | null;
   approvals_count: Generated<number>;
   status: 'pending' | 'executed' | 'cancelled';
+  /** End of the running or finished timelock, if any. */
+  ready_at: Timestamp | null;
+  /** Ledger of the last rule change that reset the approvals. */
+  approvals_reset_ledger: number | null;
+  pruned_ledger: number | null;
+  verified_ledger: number | null;
   expires_at: Timestamp;
-  created_ledger: number;
+  created_ledger: number | null;
   created_at: Timestamp;
-  created_tx: string;
+  created_tx: string | null;
   executed_by: string | null;
   executed_at: Timestamp | null;
   executed_tx: string | null;
@@ -97,9 +154,11 @@ export interface ProposalApprovalsTable {
   contract_id: string;
   proposal_id: Numeric;
   approver: string;
-  ledger: number;
-  tx_hash: string;
-  approved_at: Timestamp;
+  /** True when given before a rule change; it no longer counts until given again. */
+  stale: Generated<boolean>;
+  ledger: number | null;
+  tx_hash: string | null;
+  approved_at: Timestamp | null;
 }
 
 export interface ProposalMetadataTable {
@@ -200,6 +259,10 @@ export interface Database {
   treasuries: TreasuriesTable;
   treasury_members: TreasuryMembersTable;
   treasury_recipients: TreasuryRecipientsTable;
+  treasury_asset_policies: TreasuryAssetPoliciesTable;
+  treasury_payment_timelocks: TreasuryPaymentTimelocksTable;
+  treasury_budgets: TreasuryBudgetsTable;
+  treasury_snapshots: TreasurySnapshotsTable;
   proposals: ProposalsTable;
   proposal_approvals: ProposalApprovalsTable;
   proposal_metadata: ProposalMetadataTable;

@@ -19,6 +19,12 @@ export const indexerEvents = new Counter({
   registers: [registry],
 });
 
+export const indexerStateMismatches = new Counter({
+  name: 'stellarsafe_indexer_state_mismatches_total',
+  help: "Pending proposals whose indexed state differed from the contract's get_proposal_state",
+  registers: [registry],
+});
+
 export const indexerLag = new Gauge({
   name: 'stellarsafe_indexer_lag_ledgers',
   help: 'Ledgers between the RPC tip and the least-indexed treasury',

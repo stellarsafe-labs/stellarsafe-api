@@ -33,8 +33,11 @@ export function canonicalMetadata(m: MetadataInput): string {
 
 export const metadataHash = (m: MetadataInput) => sha256Hex(canonicalMetadata(m));
 
+/** Payments only, for now. */
 type Row = Proposal & {
-  treasury_policy_version: number | null;
+  recipient: string;
+  token: string;
+  amount: string;
   meta_title: string | null;
   meta_description: string | null;
   meta_category: string | null;
@@ -60,7 +63,6 @@ export class ProposalService {
       )
       .selectAll('p')
       .select((eb) => [
-        't.policy_version as treasury_policy_version',
         'm.title as meta_title',
         'm.description as meta_description',
         'm.category as meta_category',
@@ -76,7 +78,8 @@ export class ProposalService {
           )
           .as('recipient_allowlisted'),
       ])
-      .where('p.contract_id', '=', contractId);
+      .where('p.contract_id', '=', contractId)
+      .where('p.action_type', '=', 'Payment');
   }
 
   async list(
@@ -133,6 +136,7 @@ export class ProposalService {
       ])
       .where('a.contract_id', '=', contractId)
       .where('a.proposal_id', '=', proposalId)
+      .where('a.stale', '=', false)
       .orderBy('a.ledger')
       .execute();
     return toDto(
@@ -141,7 +145,7 @@ export class ProposalService {
         approver: a.approver,
         ledger: a.ledger,
         txHash: a.tx_hash,
-        approvedAt: a.approved_at.toISOString(),
+        approvedAt: a.approved_at?.toISOString() ?? null,
         approverIsMember: a.is_member,
       })),
     );
@@ -205,9 +209,9 @@ export function computeStatus(p: Pick<Proposal, 'status' | 'expires_at'>, now = 
 
 type ApprovalDto = {
   approver: string;
-  ledger: number;
-  txHash: string;
-  approvedAt: string;
+  ledger: number | null;
+  txHash: string | null;
+  approvedAt: string | null;
   approverIsMember: boolean;
 };
 
@@ -224,17 +228,17 @@ function toDto(r: Row, approvals: ApprovalDto[] | null) {
     department: r.department,
     policyVersion: r.policy_version,
     /** Approvals given before the token's rules changed no longer count on-chain. */
-    policyOutdated: r.treasury_policy_version !== null && r.policy_version < r.treasury_policy_version,
+    policyOutdated: r.approvals_reset_ledger !== null,
     requiredApprovals: r.required_approvals,
     approvalsCount: r.approvals_count,
     ...(approvals ? { approvals } : {}),
     expiresAt: r.expires_at.toISOString(),
     created: { ledger: r.created_ledger, at: r.created_at.toISOString(), txHash: r.created_tx },
-    executed: r.executed_tx
-      ? { by: r.executed_by, at: r.executed_at?.toISOString() ?? null, txHash: r.executed_tx }
+    executed: r.executed_at
+      ? { by: r.executed_by, at: r.executed_at.toISOString(), txHash: r.executed_tx }
       : null,
-    cancelled: r.cancelled_tx
-      ? { by: r.cancelled_by, at: r.cancelled_at?.toISOString() ?? null, txHash: r.cancelled_tx }
+    cancelled: r.cancelled_at
+      ? { by: r.cancelled_by, at: r.cancelled_at.toISOString(), txHash: r.cancelled_tx }
       : null,
     metadataHash: r.metadata_hash,
     // Metadata is joined by content hash, so if present it matches what the proposer committed to on-chain.

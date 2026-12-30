@@ -6,7 +6,11 @@ import { errorResponses, pageSchema } from '../../lib/schemas.js';
 import { accountIdSchema, contractIdSchema, proposalIdSchema } from '../../lib/stellar.js';
 import type { ProposalService } from './service.js';
 
-const actionSchema = z.object({ by: z.string().nullable(), at: z.string().nullable(), txHash: z.string() });
+const actionSchema = z.object({
+  by: z.string().nullable(),
+  at: z.string(),
+  txHash: z.string().nullable().describe('Null, like `by`, when the event was not indexed'),
+});
 
 const proposalSchema = z
   .object({
@@ -19,27 +23,27 @@ const proposalSchema = z
     token: z.string(),
     amount: z.string().describe("Amount in the token's smallest unit (i128 as decimal string)"),
     department: z.string().nullable().describe('On-chain department number (u32 as decimal string)'),
-    policyVersion: z.number().int(),
+    policyVersion: z.number().int().describe('`Config.version` when the proposal was created'),
     policyOutdated: z
       .boolean()
       .describe(
         "True when the token's rules changed after this proposal was created, so approvals given before the change no longer count",
       ),
-    requiredApprovals: z.number().int(),
+    requiredApprovals: z.number().int().nullable().describe('Null when the token has no known policy'),
     approvalsCount: z.number().int(),
     approvals: z
       .array(
         z.object({
           approver: z.string(),
-          ledger: z.number().int(),
-          txHash: z.string(),
-          approvedAt: z.string(),
+          ledger: z.number().int().nullable(),
+          txHash: z.string().nullable(),
+          approvedAt: z.string().nullable(),
           approverIsMember: z.boolean(),
         }),
       )
       .optional(),
     expiresAt: z.string(),
-    created: z.object({ ledger: z.number().int(), at: z.string(), txHash: z.string() }),
+    created: z.object({ ledger: z.number().int().nullable(), at: z.string(), txHash: z.string().nullable() }),
     executed: actionSchema.nullable(),
     cancelled: actionSchema.nullable(),
     metadataHash: z.string().nullable(),
