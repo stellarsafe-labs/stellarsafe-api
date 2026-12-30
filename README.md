@@ -22,9 +22,10 @@ notifications.
   compare-and-set commits, backfill for newly registered treasuries, detection of gaps in RPC
   history, a raw event log, and a `reproject` tool to rebuild data.
 - **Treasury registry.** Checks that a contract exists on-chain and, optionally, that its WASM hash
-  is on an allowlist. Serves members, the recipient allowlist, policy, and live balances.
-- **Proposals.** Status is computed (pending / expired / executed / cancelled). Each proposal
-  carries approvals, a `policyOutdated` flag, and **content-addressed metadata committed on-chain**.
+  is on an allowlist. Serves members and their roles, the configuration,
+  payment rules, budgets, the recipient allowlist, and live balances.
+- **Proposals.** Status is computed (pending / expired / executed / cancelled). Payments
+  and governance changes carry approvals, what blocks them, when their timelock ends, and **content-addressed metadata committed on-chain**.
 - **Audit API.** One timeline of on-chain events and off-chain actions, with filters, cursor
   pagination and CSV export.
 - **Notifications.** Signed webhooks (JSON, Slack or Discord format) with SSRF protection, and
@@ -72,21 +73,22 @@ For SEP-10, call `POST /auth/challenge { account, mode: "transaction" }`, sign `
 
 ## API overview
 
-| Method & path                                          | Auth | Description                                    |
-| ------------------------------------------------------ | ---- | ---------------------------------------------- |
-| `POST /auth/challenge` · `/auth/verify`                |      | Wallet sign-in                                 |
-| `POST /auth/refresh` · `/auth/logout` · `GET /auth/me` |      | Sessions                                       |
-| `GET /treasuries?member=G…`                            |      | List indexed treasuries                        |
-| `POST /treasuries`                                     | ✓    | Register a deployed treasury contract          |
-| `GET /treasuries/:id` · `PATCH`                        | (✓)  | Details · edit display metadata (members)      |
-| `GET /treasuries/:id/members` · `/recipients`          |      | Indexed membership and allowlist               |
-| `GET /treasuries/:id/balances`                         |      | Live token balances read from chain            |
-| `GET /treasuries/:id/proposals[/:proposalId]`          |      | Proposals with approvals and verified metadata |
-| `POST /treasuries/:id/proposal-metadata`               | ✓    | Store a description and get its hash           |
-| `GET /treasuries/:id/activity[/export]`                |      | Audit trail (JSON / CSV)                       |
-| `GET/POST/PATCH/DELETE /notifications/preferences`     | ✓    | Webhook subscriptions                          |
-| `GET /notifications/deliveries`                        | ✓    | Delivery log                                   |
-| `GET /health` · `/health/ready` · `/metrics`           |      | Probes and metrics                             |
+| Method & path                                          | Auth | Description                                   |
+| ------------------------------------------------------ | ---- | --------------------------------------------- |
+| `POST /auth/challenge` · `/auth/verify`                |      | Wallet sign-in                                |
+| `POST /auth/refresh` · `/auth/logout` · `GET /auth/me` |      | Sessions                                      |
+| `GET /treasuries?member=G…`                            |      | List indexed treasuries                       |
+| `POST /treasuries`                                     | ✓    | Register a deployed treasury contract         |
+| `GET /treasuries/:id` · `PATCH`                        | (✓)  | Details · edit display metadata (members)     |
+| `GET /treasuries/:id/members` · `/recipients`          |      | Indexed membership and allowlist              |
+| `GET /treasuries/:id/policies` · `/budgets`            |      | Payment rules per token, budgets and spending |
+| `GET /treasuries/:id/balances`                         |      | Live token balances read from chain           |
+| `GET /treasuries/:id/proposals[/:proposalId]`          |      | Payments and governance, and what blocks them |
+| `POST /treasuries/:id/proposal-metadata`               | ✓    | Store a description and get its hash          |
+| `GET /treasuries/:id/activity[/export]`                |      | Audit trail (JSON / CSV)                      |
+| `GET/POST/PATCH/DELETE /notifications/preferences`     | ✓    | Webhook subscriptions                         |
+| `GET /notifications/deliveries`                        | ✓    | Delivery log                                  |
+| `GET /health` · `/health/ready` · `/metrics`           |      | Probes and metrics                            |
 
 The full spec is served at `/docs` and committed as [`openapi.json`](openapi.json) for SDK
 generation. CI fails if the committed file is out of date.

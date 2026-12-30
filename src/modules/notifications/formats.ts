@@ -50,13 +50,17 @@ export function summarize(p: OutboxPayload): string {
     case 'proposal.approval_revoked':
       return `Approval on proposal #${String(d.proposalId)} in treasury ${t} revoked by ${short(d.approver)}`;
     case 'proposal.ready':
-      return `${proposal} is approved and can execute from ${isoTime(d.readyAt)}`;
+      return d.action
+        ? `${proposal} is approved and scheduled: ${describeAction(d.action)}. It can execute from ${isoTime(d.readyAt)}`
+        : `${proposal} is approved and can execute from ${isoTime(d.readyAt)}`;
+    case 'proposal.vetoable':
+      return `Guardians can still cancel proposal #${String(d.proposalId)} in treasury ${t}: ${describeAction(d.action)}. It can execute from ${isoTime(d.readyAt)}`;
     case 'proposal.executed':
       return `${proposal} executed by ${short(d.executor)}`;
     case 'proposal.cancelled':
       return `${proposal} cancelled by ${short(d.by)}`;
     case 'proposal.expiring':
-      return `Proposal #${String(d.id)} in treasury ${t} expires at ${String(d.expires_at)} (${String(d.approvals)}/${String(d.required_approvals)} approvals): ${String(d.amount)} of ${short(d.token)} to ${short(d.recipient)}`;
+      return `Proposal #${String(d.id)} in treasury ${t} expires at ${String(d.expires_at)} (${String(d.approvals)}/${String(d.required_approvals)} approvals): ${d.recipient ? `${String(d.amount)} of ${short(d.token)} to ${short(d.recipient)}` : describeAction(d.action)}`;
     case 'payment.executed':
       return `Treasury ${t} paid ${String(d.amount)} of ${short(d.token)} to ${short(d.to)} (proposal #${String(d.proposalId)})`;
     case 'treasury.deposited':

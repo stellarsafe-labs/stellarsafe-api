@@ -1,4 +1,5 @@
-import { domainEventType, type DecodedAction, type DecodedBody } from './decoder.js';
+import { ROLE_BITS } from '@stellarsafe/sdk';
+import { domainEventType, type DecodedAction, type DecodedBody, PROPOSAL_VETOABLE_EVENT } from './decoder.js';
 import {
   type ContractConfig,
   fromUnix,
@@ -68,24 +69,52 @@ export async function projectEvent(
 
   if (opts.notify === false) return outcome;
 
-  await tx
-    .insertInto('notification_outbox')
-    .values({
-      contract_id: ctx.contractId,
-      event_type: type,
-      payload: JSON.stringify({
-        type,
-        treasuryId: ctx.contractId,
-        eventId: ctx.eventId,
-        ledger: ctx.ledger,
-        txHash: ctx.txHash,
-        occurredAt: ctx.occurredAt.toISOString(),
-        data: event.data,
-      }),
-    })
-    .execute();
+  const notification = (eventType: string, eventData: object) => ({
+    contract_id: ctx.contractId,
+    event_type: eventType,
+    payload: JSON.stringify({
+      type: eventType,
+      treasuryId: ctx.contractId,
+      eventId: ctx.eventId,
+      ledger: ctx.ledger,
+      txHash: ctx.txHash,
+      occurredAt: ctx.occurredAt.toISOString(),
+      data: eventData,
+    }),
+  });
+  const queue = [notification(type, event.data)];
+  if (event.name === 'proposal_ready' && outcome.applied) {
+    // The event only has an id and a time; say what is about to happen.
+    const scheduled = await scheduledProposal(tx, ctx.contractId, event.data.proposalId);
+    const details = { ...event.data, action: scheduled.action, expiresAt: scheduled.expiresAt };
+    queue[0] = notification(type, details);
+    if (scheduled.vetoable) queue.push(notification(PROPOSAL_VETOABLE_EVENT, details));
+  }
+  await tx.insertInto('notification_outbox').values(queue).execute();
 
   return outcome;
+}
+
+async function scheduledProposal(tx: Tx, cid: string, proposalId: string) {
+  const row = await tx
+    .selectFrom('proposals')
+    .select(['action', 'expires_at'])
+    .where('contract_id', '=', cid)
+    .where('proposal_id', '=', proposalId)
+    .executeTakeFirstOrThrow();
+  const action = row.action as DecodedAction;
+  // Guardians cannot veto the removal or a role change of a guardian.
+  let vetoable = true;
+  if (action.type === 'RemoveMember' || action.type === 'UpdateMember') {
+    const target = await tx
+      .selectFrom('treasury_members')
+      .select('roles')
+      .where('contract_id', '=', cid)
+      .where('account', '=', action.member)
+      .executeTakeFirst();
+    vetoable = ((target?.roles ?? 0) & ROLE_BITS.Guardian) === 0;
+  }
+  return { action, expiresAt: String(Math.floor(row.expires_at.getTime() / 1000)), vetoable };
 }
 
 function actorOf(event: DecodedBody): string | null {

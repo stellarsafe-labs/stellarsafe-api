@@ -16,13 +16,28 @@ export const treasurySchema = z
       .enum(['pending', 'active'])
       .describe('`pending` until the contract initialization event is indexed'),
     wasmHash: z.string().nullable(),
-    admin: z.string().nullable().describe('Always null: the contract has no admin'),
-    policy: z
-      .record(z.string(), z.unknown())
+    config: z
+      .object({
+        governanceThreshold: z.number().int().describe('Approvals every governance proposal needs'),
+        governanceDelay: z.string().describe('Seconds a governance proposal waits once approved'),
+        maxProposalTtl: z.string().describe('Longest lifetime of a proposal, in seconds'),
+        allowlistEnabled: z.boolean(),
+        paused: z.boolean().describe('True when a guardian stopped all payments'),
+        version: z.number().int().describe('Goes up with every executed governance proposal'),
+        independentExecutor: z
+          .boolean()
+          .nullable()
+          .describe('True when nobody may execute a proposal they approved. Null if unknown'),
+      })
       .nullable()
-      .describe('Latest indexed configuration and asset policies. The chain is authoritative.'),
-    policyVersion: z.number().int().nullable().describe('`Config.version` of the contract'),
-    threshold: z.number().int().nullable().describe('Approvals needed for governance proposals'),
+      .describe('Latest indexed configuration, null until known. The chain is authoritative.'),
+    storageVersion: z.number().int().nullable(),
+    unknownState: z
+      .array(z.string())
+      .describe(
+        'Parts of the state the index does not fully know, because events are missing: `budgets`, ' +
+          '`recipients`, `paymentTimelocks`, `independentExecutor` or `proposals`',
+      ),
     memberCount: z.number().int(),
     pendingProposalCount: z.number().int(),
     initializedAt: z.string().nullable(),
@@ -42,7 +57,7 @@ export const treasurySchema = z
 const memberSchema = z
   .object({
     account: z.string(),
-    role: z.string().describe('Comma-separated roles: `proposer`, `approver`, `executor`, `guardian`'),
+    roles: z.array(z.enum(['proposer', 'approver', 'executor', 'guardian'])),
     addedLedger: z.number().int().nullable(),
     addedAt: z.string().nullable(),
   })
@@ -56,6 +71,42 @@ const recipientSchema = z
     addedAt: z.string().nullable(),
   })
   .meta({ id: 'AllowlistedRecipient' });
+
+const policySchema = z
+  .object({
+    token: z.string(),
+    maxAmount: z.string().describe('Largest single payment'),
+    tiers: z
+      .array(z.object({ minAmount: z.string(), approvals: z.number().int() }))
+      .describe('A payment needs the approvals of the highest tier it reaches'),
+    timelock: z
+      .object({ delayFrom: z.string(), delay: z.string().describe('Seconds') })
+      .nullable()
+      .describe(
+        'Payments of at least `delayFrom` wait this long once approved. If the treasury lists ' +
+          '`paymentTimelocks` in `unknownState`, null means unknown',
+      ),
+  })
+  .meta({ id: 'AssetPolicy' });
+
+const budgetSchema = z
+  .object({
+    department: z.number().int(),
+    token: z.string(),
+    limit: z.string().describe('Most the department can spend per window'),
+    period: z.looseObject({ type: z.string() }).describe('`CalendarMonth`, `CalendarQuarter` or `Fixed`'),
+    window: z
+      .object({ id: z.string(), start: z.string(), end: z.string() })
+      .nullable()
+      .describe('The current window (UTC). Null for a period this version does not know'),
+    spent: z.string().nullable().describe('Spent in the current window'),
+    remaining: z.string().nullable(),
+  })
+  .meta({ id: 'Budget' });
+
+const completeSchema = z
+  .boolean()
+  .describe('False when there may be more than listed, because the contract cannot list them');
 
 export const idParams = z.object({ id: contractIdSchema });
 const bearer = [{ bearerAuth: [] }];
@@ -158,10 +209,43 @@ export const treasuryRoutes: FastifyPluginAsyncZod<{
         tags: ['treasuries'],
         summary: 'Allowlisted recipients (indexed from chain)',
         params: idParams,
-        response: { 200: z.object({ items: z.array(recipientSchema) }), ...errorResponses },
+        response: {
+          200: z.object({ items: z.array(recipientSchema), complete: completeSchema }),
+          ...errorResponses,
+        },
       },
     },
-    async (req) => ({ items: await treasuries.recipients(req.params.id) }),
+    async (req) => treasuries.recipients(req.params.id),
+  );
+
+  app.get(
+    '/:id/policies',
+    {
+      schema: {
+        tags: ['treasuries'],
+        summary: 'Payment rules per token (indexed from chain)',
+        description: 'A token without a policy cannot be paid out.',
+        params: idParams,
+        response: { 200: z.object({ items: z.array(policySchema) }), ...errorResponses },
+      },
+    },
+    async (req) => ({ items: await treasuries.policies(req.params.id) }),
+  );
+
+  app.get(
+    '/:id/budgets',
+    {
+      schema: {
+        tags: ['treasuries'],
+        summary: 'Budgets per department and token, with current spending (indexed from chain)',
+        params: idParams,
+        response: {
+          200: z.object({ items: z.array(budgetSchema), complete: completeSchema }),
+          ...errorResponses,
+        },
+      },
+    },
+    async (req) => treasuries.budgets(req.params.id),
   );
 
   app.get(
@@ -176,7 +260,9 @@ export const treasuryRoutes: FastifyPluginAsyncZod<{
           tokens: z
             .string()
             .optional()
-            .describe('Comma-separated token contract IDs; defaults to tokens seen in proposals')
+            .describe(
+              'Comma-separated token contract IDs; defaults to tokens with a policy or seen in proposals',
+            )
             .transform((v) =>
               v
                 ? v

@@ -1,5 +1,7 @@
 import { sql } from 'kysely';
+import { ROLE_BITS } from '@stellarsafe/sdk';
 import type { DB } from '../../db/index.js';
+import { PROPOSAL_VETOABLE_EVENT } from '../../indexer/decoder.js';
 import type { SecretBox } from '../../lib/crypto.js';
 import type { Logger } from '../../lib/logger.js';
 import { notificationDeliveries } from '../../lib/metrics.js';
@@ -121,7 +123,15 @@ export class NotificationDispatcher {
             AND EXISTS (
               SELECT 1 FROM treasury_members m
               WHERE m.contract_id = ${row.contract_id} AND m.account = s.account
+                AND (${row.event_type} <> ${PROPOSAL_VETOABLE_EVENT} OR m.roles & ${ROLE_BITS.Guardian} <> 0)
             )
+            -- Say it only while it is true: the proposal may have closed since, above all in a backfill.
+            AND (${row.event_type} <> ${PROPOSAL_VETOABLE_EVENT} OR EXISTS (
+              SELECT 1 FROM proposals p
+              WHERE p.contract_id = ${row.contract_id}
+                AND p.proposal_id = (${JSON.stringify(row.payload)}::jsonb->'data'->>'proposalId')::numeric
+                AND p.status = 'pending' AND p.expires_at > now() AND p.ready_at IS NOT NULL
+            ))
           ON CONFLICT (subscription_id, outbox_id) DO NOTHING
         `.execute(tx);
       }

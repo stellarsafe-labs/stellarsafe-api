@@ -17,7 +17,7 @@ export async function queueExpiryReminders(db: DB, windowHours: number, now = ne
       INSERT INTO proposal_expiry_reminders (contract_id, proposal_id, expires_at)
       SELECT p.contract_id, p.proposal_id, p.expires_at
       FROM proposals p
-      WHERE p.status = 'pending' AND p.action_type = 'Payment' AND p.expires_at > ${now} AND p.expires_at <= ${until}
+      WHERE p.status = 'pending' AND p.expires_at > ${now} AND p.expires_at <= ${until}
       ON CONFLICT (contract_id, proposal_id) DO NOTHING
       RETURNING contract_id, proposal_id
     )
@@ -30,6 +30,7 @@ export async function queueExpiryReminders(db: DB, windowHours: number, now = ne
         'data', jsonb_build_object(
           'id', p.proposal_id::text,
           'proposer', p.proposer,
+          'action', p.action,
           'recipient', p.recipient,
           'token', p.token,
           'amount', p.amount::text,

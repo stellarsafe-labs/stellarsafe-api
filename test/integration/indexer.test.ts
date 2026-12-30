@@ -92,9 +92,8 @@ describe('indexer', () => {
     const treasury = await get(`/treasuries/${id}`);
     expect(treasury).toMatchObject({
       status: 'active',
-      admin: null,
-      policyVersion: 1,
-      threshold: 2,
+      config: { version: 1, governanceThreshold: 2, independentExecutor: false },
+      unknownState: [],
       memberCount: 3,
       indexing: { lastIndexedLedger: 1_000, historyComplete: true },
     });
@@ -103,15 +102,20 @@ describe('indexer', () => {
     expect(members.items.map((m: { account: string }) => m.account).sort()).toEqual(
       [alice, bob, carol].sort(),
     );
-    expect(members.items.find((m: { account: string }) => m.account === alice).role).toBe(
-      'proposer,approver,executor,guardian',
-    );
+    expect(members.items.find((m: { account: string }) => m.account === alice).roles).toEqual([
+      'proposer',
+      'approver',
+      'executor',
+      'guardian',
+    ]);
 
     const proposal = await get(`/treasuries/${id}/proposals/1`);
     expect(proposal).toMatchObject({
       status: 'executed',
       amount: '7500000000',
-      department: '7',
+      kind: 'payment',
+      department: 7,
+      blockedBy: null,
       recipientAllowlisted: true,
       approvalsCount: 2,
       executed: { by: carol },
@@ -302,9 +306,9 @@ describe('indexer', () => {
     await drain();
 
     const treasury = await get(`/treasuries/${id}`);
-    expect(treasury).toMatchObject({ policyVersion: 6, threshold: 1, memberCount: 2 });
+    expect(treasury).toMatchObject({ config: { version: 6, governanceThreshold: 1 }, memberCount: 2 });
     const members = (await get(`/treasuries/${id}/members`)).items;
-    expect(members.find((m: { account: string }) => m.account === dave).role).toBe('approver');
+    expect(members.find((m: { account: string }) => m.account === dave).roles).toEqual(['approver']);
     expect((await get(`/treasuries/${id}/recipients`)).items).toEqual([]);
 
     // The budget change resets approvals on payments in that token...
@@ -314,7 +318,11 @@ describe('indexer', () => {
     // ...and leaves payments in other tokens alone, but bob is no longer an approver.
     const unaffected = await get(`/treasuries/${id}/proposals/2`);
     expect(unaffected).toMatchObject({ policyOutdated: false, approvalsCount: 0 });
-    expect(unaffected.approvals[0]).toMatchObject({ approver: bob, approverIsMember: false });
+    expect(unaffected.approvals[0]).toMatchObject({
+      approver: bob,
+      approverIsMember: false,
+      counts: false,
+    });
   });
 
   it('counts only the approvals of current approvers', async () => {
@@ -388,12 +396,18 @@ describe('indexer', () => {
     const treasury = await get(`/treasuries/${id}`);
     expect(treasury).toMatchObject({
       status: 'active',
-      threshold: 2,
-      policyVersion: 3,
       memberCount: 4,
-      policy: { paused: false, allowlistEnabled: true, governanceDelay: '60' },
+      config: {
+        version: 3,
+        governanceThreshold: 2,
+        paused: false,
+        allowlistEnabled: true,
+        governanceDelay: '60',
+      },
     });
-    const members = (await get(`/treasuries/${id}/members`)).items.map((m: { role: string }) => m.role);
+    const members = (await get(`/treasuries/${id}/members`)).items.map((m: { roles: string[] }) =>
+      m.roles.join(),
+    );
     expect(members.sort()).toEqual([
       'approver',
       'guardian',
@@ -403,17 +417,21 @@ describe('indexer', () => {
     expect((await get(`/treasuries/${id}/recipients`)).items).toHaveLength(2); // vendor + stranger
 
     const proposals = (await get(`/treasuries/${id}/proposals`)).items.map(
-      (p: { id: string; status: string; amount: string; requiredApprovals: number }) => [
-        p.id,
-        p.status,
-        p.amount,
-        p.requiredApprovals,
-      ],
+      (p: {
+        id: string;
+        status: string;
+        amount: string | null;
+        requiredApprovals: number;
+        action: { type: string };
+      }) => [p.id, p.status, p.amount ?? p.action.type, p.requiredApprovals],
     );
-    // 4, 5, 7 and 9 are governance proposals, which the proposal endpoints do not list yet.
     expect(proposals).toEqual([
+      ['9', 'executed', 'Unpause', 2],
       ['8', 'executed', '100000000', 1],
+      ['7', 'cancelled', 'Upgrade', 2],
       ['6', 'executed', '15000000000', 2],
+      ['5', 'executed', 'SetPaymentTimelock', 2],
+      ['4', 'executed', 'SetRecipientAllowed', 2],
       ['3', 'cancelled', '17000000000', 2],
       ['2', 'executed', '4000000000', 1],
       ['1', 'executed', '7500000000', 2],
