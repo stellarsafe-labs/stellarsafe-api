@@ -52,7 +52,7 @@ interface ClaimedDelivery {
  */
 export class NotificationDispatcher {
   private timer: NodeJS.Timeout | undefined;
-  private running = false;
+  private inflight: Promise<void> | undefined;
   private stopped = true;
 
   constructor(
@@ -73,18 +73,19 @@ export class NotificationDispatcher {
   async stop(): Promise<void> {
     this.stopped = true;
     if (this.timer) clearTimeout(this.timer);
-    while (this.running) await new Promise((r) => setTimeout(r, 25));
+    await this.inflight;
     this.log.info('notification dispatcher stopped');
   }
 
   private schedule(delay: number): void {
     if (this.stopped) return;
-    this.timer = setTimeout(() => void this.loop(), delay);
+    this.timer = setTimeout(() => {
+      this.inflight = this.loop();
+    }, delay);
     this.timer.unref?.();
   }
 
   private async loop(): Promise<void> {
-    this.running = true;
     let busy = false;
     try {
       const fanned = await this.fanOut();
@@ -92,8 +93,6 @@ export class NotificationDispatcher {
       busy = fanned > 0 || delivered >= (this.opts.batchSize ?? 50);
     } catch (err) {
       this.log.error({ err }, 'notification dispatcher tick failed');
-    } finally {
-      this.running = false;
     }
     this.schedule(busy ? 0 : this.opts.pollIntervalMs);
   }

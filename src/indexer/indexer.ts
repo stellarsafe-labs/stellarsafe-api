@@ -37,7 +37,7 @@ export interface TickResult {
  */
 export class Indexer {
   private timer: NodeJS.Timeout | undefined;
-  private running = false;
+  private inflight: Promise<void> | undefined;
   private stopped = true;
   private consecutiveFailures = 0;
   private readonly reconciler: Reconciler;
@@ -68,18 +68,19 @@ export class Indexer {
   async stop(): Promise<void> {
     this.stopped = true;
     if (this.timer) clearTimeout(this.timer);
-    while (this.running) await new Promise((r) => setTimeout(r, 25));
+    await this.inflight;
     this.log.info('indexer stopped');
   }
 
   private schedule(delayMs: number): void {
     if (this.stopped) return;
-    this.timer = setTimeout(() => void this.loop(), delayMs);
+    this.timer = setTimeout(() => {
+      this.inflight = this.loop();
+    }, delayMs);
     this.timer.unref?.();
   }
 
   private async loop(): Promise<void> {
-    this.running = true;
     let delay = this.opts.pollIntervalMs;
     try {
       const result = await this.tick();
@@ -90,8 +91,6 @@ export class Indexer {
       indexerErrors.inc();
       delay = Math.min(this.opts.pollIntervalMs * 2 ** this.consecutiveFailures, 60_000);
       this.log.error({ err, retryInMs: delay }, 'indexer tick failed');
-    } finally {
-      this.running = false;
     }
     this.schedule(delay);
   }
